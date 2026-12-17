@@ -149,11 +149,25 @@ export function checkPetToken(req, tokenHex) {
 	if (!tokenHex) return false;
 	const given = String((req && req.headers && req.headers[PET_TOKEN_HEADER]) || '');
 	if (!given || given.length !== tokenHex.length) return false;
-	try {
-		return timingSafeEqual(Buffer.from(given, 'utf8'), Buffer.from(tokenHex, 'utf8'));
-	} catch (e) {
-		return false;
+		try {
+			return timingSafeEqual(Buffer.from(given, 'utf8'), Buffer.from(tokenHex, 'utf8'));
+		} catch (e) {
+			return false;
+		}
 	}
+
+/** 事件流路由的宿主准入策略（2026-12-13 P0 续，纯函数、测试可及）。
+ * /events/stream 是页鲸与桌宠共用的推送通道：桌宠的独立 WebView2 拿不到
+ * 宿主凭据，但带着本次 spawn 的桌宠令牌（pet.ps1 注入请求头）——带有效
+ * 令牌 → 'anonymous'（宿主只做来源检查；令牌在 handler 里再校验一次，桌宠
+ * 连接只收枚举载荷）；其余 → 'required'（页鲸自带宿主凭据；无凭据的本机
+ * 进程/外站拿不到全量帧）。桌宠未出生（tokenHex=null）恒 required。
+ * ≤0.2.2 宿主没有准入闸，本函数不会被调用。
+ * 12-13 教训：首版只给 8 条 /pet/* 路由声明了 anonymous，漏了这条共用流
+ * ——桌宠订不上→熔断→3s 轮询兜底→缓冲重放把形态来回翻（见 lib/pet.js
+ * PET_ROUTE_AUTH 与 src/core/server-events.js consume 的 lastPetStateAt）。 */
+export function petStreamPolicy(request, tokenHex) {
+	return checkPetToken(request, tokenHex) ? 'anonymous' : 'required';
 }
 
 /** 0.4.3 阶段 C（P-09 数据地基）：互动入账白名单（纯函数，测试可及）。
@@ -1010,10 +1024,32 @@ function killTree(pid) {
 		return sent;
 	}
 
+	/* 宿主准入声明（2026-12-13 P0 实锤，宿主 0.3.0-rc.1 源码
+	 * dsh-host-webserver/src/index.ts + dsh-client-connection/src/rpc-host.ts）：
+	 * 0.2.3-alpha.1 起宿主给每条 webServer.register 路由加了准入闸，缺省
+	 * auth='required'=必须有存活 Peer（Desktop 校验 dsh-desktop-session
+	 * cookie；凭据只发给 DSH 自己的窗口）。桌宠页跑在独立 WebView2 分区，
+	 * 带不了宿主凭据 → 缺省策略下 8 条 /pet/* 路由全被宿主 401 拦在我方
+	 * handler 之前 → 页面永不 ready → 15s 超时 → 页鲸顶班（= 0.3.0 上
+	 * 「桌面小鲸鱼消失」根因）。
+	 * 'anonymous'=免宿主凭据，但宿主的来源检查照常先过（Host 必须是回环/
+	 * 绑定地址、拒 sec-fetch-site: cross-site、Origin 须同 authority——
+	 * 来源不信一律 403）。真正的准入仍是我方自己这道：isAllowed 围栏 +
+	 * X-DSH-Pet-Token（每次 spawn 随机 32 字节，pet.ps1 注入请求头）；
+	 * config/ctrl 与页鲸共用（页鲸没有 pet token），按既有设计 fence-only、
+	 * 载荷只有白名单枚举。
+	 * ≤0.2.2 宿主没有准入闸、register 原样存路由 → 本字段被忽略，向后兼容。
+	 * 非桌宠路由（index.js 的 state/save 等）不声明：只被 DSH 页面调用
+	 * （自带宿主凭据），在 ≥0.2.3 上多一层宿主认证只有更严。唯一例外=页鲸与
+	 * 桌宠共用的事件流 /events/stream：带本次桌宠令牌的连接免宿主凭据、其余
+	 * 仍 required（见下方 petStreamPolicy）——12-13 漏掉它，桌宠就订不上流。 */
+	const PET_ROUTE_AUTH = 'anonymous';
+
 	const routes = [
 		{
 			kind: 'exact',
 			path: '/api/whale-assistant/pet/page',
+			auth: PET_ROUTE_AUTH,
 			handler: (req, res) => {
 				if (req.method !== 'GET') return plain(res, 405, '');
 				if (!deps.isAllowed(req) || !checkPetToken(req, tokenHex)) return plain(res, 403, fatalHtml(), 'text/html; charset=utf-8');
@@ -1035,6 +1071,7 @@ function killTree(pid) {
 		{
 			kind: 'exact',
 			path: '/api/whale-assistant/pet/whale.js',
+			auth: PET_ROUTE_AUTH,
 			handler: (req, res) => {
 				if (req.method !== 'GET') return plain(res, 405, '');
 				if (!deps.isAllowed(req) || !checkPetToken(req, tokenHex)) return plain(res, 403, fatalHtml(), 'text/html; charset=utf-8');
@@ -1063,6 +1100,7 @@ function killTree(pid) {
 		{
 			kind: 'exact',
 			path: '/api/whale-assistant/pet/style.css',
+			auth: PET_ROUTE_AUTH,
 			handler: (req, res) => {
 				if (req.method !== 'GET') return plain(res, 405, '');
 				if (!deps.isAllowed(req) || !checkPetToken(req, tokenHex)) return plain(res, 403, fatalHtml(), 'text/html; charset=utf-8');
@@ -1074,6 +1112,7 @@ function killTree(pid) {
 		{
 			kind: 'exact',
 			path: '/api/whale-assistant/pet/feed',
+			auth: PET_ROUTE_AUTH,
 			handler: (req, res) => {
 				if (req.method !== 'GET') return plain(res, 405, '');
 				if (!deps.isAllowed(req) || !checkPetToken(req, tokenHex)) return plain(res, 403, fatalHtml(), 'text/html; charset=utf-8');
@@ -1117,6 +1156,7 @@ function killTree(pid) {
 		{
 			kind: 'exact',
 			path: '/api/whale-assistant/pet/history',
+			auth: PET_ROUTE_AUTH,
 			handler: (req, res) => {
 				if (req.method !== 'GET') return plain(res, 405, '');
 				if (!deps.isAllowed(req) || !checkPetToken(req, tokenHex)) return plain(res, 403, fatalHtml(), 'text/html; charset=utf-8');
@@ -1132,6 +1172,7 @@ function killTree(pid) {
 		{
 			kind: 'exact',
 			path: '/api/whale-assistant/pet/config',
+			auth: PET_ROUTE_AUTH,
 			handler: (req, res) => {
 				if (req.method !== 'POST') return plain(res, 405, '');
 				if (!deps.isAllowed(req)) return plain(res, 403, '{"ok":false,"error":"forbidden"}');
@@ -1156,6 +1197,7 @@ function killTree(pid) {
 		{
 			kind: 'exact',
 			path: '/api/whale-assistant/pet/state',
+			auth: PET_ROUTE_AUTH,
 			handler: (req, res) => {
 				if (req.method !== 'GET') return plain(res, 405, '');
 				if (!deps.isAllowed(req) || !checkPetToken(req, tokenHex)) return plain(res, 403, fatalHtml(), 'text/html; charset=utf-8');
@@ -1191,6 +1233,7 @@ function killTree(pid) {
 		{
 			kind: 'exact',
 			path: '/api/whale-assistant/pet/ctrl',
+			auth: PET_ROUTE_AUTH,
 			handler: (req, res) => {
 				if (req.method !== 'POST') return plain(res, 405, '');
 				if (!deps.isAllowed(req)) return plain(res, 403, '{"ok":false,"error":"forbidden"}');
@@ -1638,6 +1681,9 @@ function killTree(pid) {
 		 * =普通页鲸连接，推全量帧，行为不变）；enumerateForPet 用宿主进站
 		 * 原始帧返回枚举帧数组（0..N 条，entry 帧被剥掉时为 0）。 */
 		checkToken: (req) => checkPetToken(req, tokenHex),
+		/* 宿主 stream 路由的 auth 选择器（12-13 P0 续）：带本次桌宠令牌的连接
+		 * 免宿主凭据，其余保持宿主缺省 required（见 petStreamPolicy）。 */
+		streamAuth: (request) => petStreamPolicy(request, tokenHex),
 		enumerateForPet: (frame) => enumerateFrames([frame], book),
 		dispose: function disposePet() {
 			if (hbTimer) { try { clearInterval(hbTimer); } catch (e) { } hbTimer = null; }

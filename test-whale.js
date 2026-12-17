@@ -5390,6 +5390,67 @@ try {
 		petPageD.includes('border-top-color: transparent !important; border-bottom-color: #2c2c2e !important;'),
 	'86e: pet tail colours ONLY the active orientation (no hourglass tail: down tip OR flip up tip, never both)');
 
+	/* 87. 12-13 用户实报「切到隐藏小鲸鱼后一直不断冒出来；挪动后切回正常形态
+	   就一直从左上角游到右下角」。根因链：宿主升级后桌宠订不上事件流→熔断→
+	   3s 轮询兜底；轮询拿到的是整环缓冲（切换前的旧 pet/state + 新 pet/state
+	   并存），而 pet/state 走在 seq 闸门之前（「绝对态、重放无害」），逐条按序
+	   应用＝每次轮询把形态来回翻（真机日志：每 3s 一组 form->full 紧跟
+	   form->hidden，相隔 2ms，连播 20 多次）。修：一批里 pet/state 只认最后
+	   一条。SSE 在线时一批一条，时序不变。 */
+	{
+		const seSrc87 = fs.readFileSync(path.join(__dirname, 'src', 'core', 'server-events.js'), 'utf8');
+		assert.ok(seSrc87.includes('var lastPetStateAt = -1;') && seSrc87.includes('if (i !== lastPetStateAt) continue;'), '87: consume() keeps only the LAST pet/state of a batch (earlier ones are superseded absolute state)');
+		/* ① 桌宠页：缓冲重放（旧 full + 新 hidden）→ 只应用一次 hidden */
+		const envS = makeEnv(null, { petMode: true });
+		const formsS = [];
+		envS.sandbox.__dshPetHost.applyForm = (v) => { formsS.push(v); };
+		const ringS = [
+			{ seq: 1, type: 'pet/state', enabled: true, form: 'full', up: true, spawning: false },
+			{ seq: 2, type: 'session/event', sessionId: 'session-pet-s1', event: { type: 'turn/start', time: 1, data: {} } },
+			{ seq: 3, type: 'pet/state', enabled: true, form: 'hidden', up: true, spawning: false }
+		];
+		envS.sandbox.__dshWhale._pollConsume(ringS.slice(), 'boot-form-a');
+		assert.deepStrictEqual(formsS, ['hidden'], '87: PET_MODE replayed ring applies ONLY the newest form (no full->hidden flip-flop)');
+		/* 下一拍轮询再次重放同一个环：仍然只有最后一条（幂等同值），永不回头应用旧的 full */
+		formsS.length = 0;
+		envS.sandbox.__dshWhale._pollConsume(ringS.slice(), 'boot-form-a');
+		assert.deepStrictEqual(formsS, ['hidden'], '87: a repeated poll of the same ring never re-applies the stale full state');
+		/* 反向：用户切回 full 后，环里是 旧 hidden + 新 full → 只应用 full */
+		formsS.length = 0;
+		envS.sandbox.__dshWhale._pollConsume([
+			{ seq: 4, type: 'pet/state', enabled: true, form: 'hidden', up: true, spawning: false },
+			{ seq: 5, type: 'pet/state', enabled: true, form: 'full', up: true, spawning: false }
+		], 'boot-form-a');
+		assert.deepStrictEqual(formsS, ['full'], '87: switching back to full applies ONLY full (the stale hidden frame is not replayed)');
+		/* 没有 pet/state 的批：零调用 */
+		formsS.length = 0;
+		envS.sandbox.__dshWhale._pollConsume([{ seq: 6, type: 'session/event', sessionId: 'session-pet-s1', event: { type: 'turn/end', time: 2, data: { reason: { kind: 'completed' } } } }], 'boot-form-a');
+		assert.deepStrictEqual(formsS, [], '87: a batch without pet/state leaves the form untouched');
+		/* SSE 在线：每条消息自成一批，按到达顺序逐条应用（时序语义不变） */
+		formsS.length = 0;
+		envS.sandbox.__dshWhale._sseFrame(JSON.stringify({ type: 'pet/state', enabled: true, form: 'bubble', up: true }));
+		envS.sandbox.__dshWhale._sseFrame(JSON.stringify({ type: 'pet/state', enabled: true, form: 'full', up: true }));
+		assert.deepStrictEqual(formsS, ['bubble', 'full'], '87: live SSE frames (one per batch) still apply in arrival order');
+	}
+	/* ② 页鲸（非 PET_MODE）终态回归钉：重放的环里 up:false（旧）与 up:true（新）
+	   并存 → 终态由最后一条决定（「中间那条被跳过」由上面的 PET_MODE 间谍断言
+	   与源码断言证明；页鲸的强制应用在闭包内，这里只钉终态） */
+	{
+		const envT = makeEnv();
+		envT.ready();
+		const dormT = () => envT.sandbox.__dshWhale._petDormant.get();
+		envT.sandbox.__dshWhale._pollConsume([
+			{ seq: 1, type: 'pet/state', enabled: true, form: 'full', up: false, spawning: false },
+			{ seq: 2, type: 'pet/state', enabled: true, form: 'full', up: true, spawning: false }
+		], 'boot-form-b');
+		assert.strictEqual(dormT(), true, '87: page whale — a replayed ring ending in up:true ends dormant (final state = newest frame)');
+		envT.sandbox.__dshWhale._pollConsume([
+			{ seq: 3, type: 'pet/state', enabled: true, form: 'full', up: true, spawning: false },
+			{ seq: 4, type: 'pet/state', enabled: true, form: 'full', up: false, spawning: false }
+		], 'boot-form-b');
+		assert.strictEqual(dormT(), false, '87: page whale — a replayed ring ending in up:false ends awake (final state = newest frame)');
+	}
+
 	console.log('APPENDED TESTS PASSED (0.4.3 阶段 C: 周报行/诚实化/260ms/truncate/双钳制/DND 指示/token 第一波/语义色/焦点三件套)');
 } catch (err) {
 	console.error('APPENDED TEST FAILED:', err && err.message || err);

@@ -8,8 +8,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadStore, mergeHistory, saveStoreAtomic, storePath } from './whale-assistant/lib/store.js';
-import { isTrustedRequest } from './whale-assistant/lib/index.js';
-import { applyPet, checkPetToken, enumerateFrames, enumerateHistory, normalizePetDoc, normalizePetSyncPatch, petBootStateScript, resolvePetCode, PET_FORMS, heartbeatGate } from './whale-assistant/lib/pet.js';
+import { apply, isTrustedRequest } from './whale-assistant/lib/index.js';
+import { applyPet, checkPetToken, enumerateFrames, enumerateHistory, normalizePetDoc, normalizePetSyncPatch, petBootStateScript, petStreamPolicy, resolvePetCode, PET_FORMS, heartbeatGate } from './whale-assistant/lib/pet.js';
 
 let passed = 0;
 function ok(cond, msg) { passed++; assert.ok(cond, msg); }
@@ -1022,4 +1022,280 @@ console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B blocks 
 
 	console.log('LEDGER-PERF BLOCK PASSED (+' + (passed - passedBeforeC) + ' checks)');
 }
-console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B + phase-C blocks included)');
+
+/* ---- 2026-12-13 P0：宿主准入闸（DSH ≥0.2.3-alpha.1 给 webServer.register 路由
+ * 加的 auth 策略；现场=0.3.0-rc.1 上桌面小鲸鱼消失）----
+ * 宿主源码（dsh-host-webserver/src/index.ts 的 WebServer.authorize +
+ * dsh-client-connection/src/rpc-host.ts 的 webserver/authorize +
+ * api-request-trust.ts 的 isTrustedApiRequest）在本块按最小忠实度复刻成
+ * hostAdmit()/hostDispatch()：
+ *   缺省 required=来源可信后还必须有凭据，没有→401 'unauthorized'（12 字节
+ *   裸文本——与 12-13 现场 curl 抓到的逐字节一致）；anonymous=来源可信即放行；
+ *   来源不信（非回环 Host / sec-fetch-site: cross-site / 异 authority Origin）
+ *   一律 403，匿名也不例外。
+ * ≤0.2.2 宿主没有准入（0.2.2-rc.5 的 register 原样存路由、直接调 handler）
+ * → hasAdmission=false 走老分发，auth 字段被忽略。
+ * 驱动面：applyPet + 假 webServer.register 捕获路由表（沿 dismiss 块先例）。
+ * 假 webServer 无 port → 不 spawn → tokenHex=null → 带 token 闸的 6 条路由在
+ * 我方闸内回 403 fatalHtml（自报页，content-type=text/html）。三类 403/401
+ * 靠「状态码 + content-type + 体」区分，断言不内嵌标记语言字面量：
+ *   宿主凭据拒绝=401 + 裸文本 unauthorized（无 content-type）
+ *   宿主来源拒绝=403 + 裸文本 forbidden（无 content-type）
+ *   我方 token 闸=403 + text/html 自报页
+ *   我方围栏（config/ctrl）=403 + JSON forbidden ---- */
+{
+	const passedBeforeAdmission = passed;
+	const cntA = (hay, needle) => hay.split(needle).length - 1;
+	const srcA = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+	/* 假响应：status/body/type(=content-type) 三个观察位；宿主拒绝时由
+	 * hostDispatch 直接落 status+body（type 留空=宿主裸文本无 content-type） */
+	function petResA() {
+		const res = { status: 0, body: '', type: undefined };
+		res.writeHead = function (code, headers) { res.status = code; res.type = headers ? headers['content-type'] : undefined; return res; };
+		res.end = function (text) { res.body = String(text == null ? '' : text); return res; };
+		return res;
+	}
+	/* 请求工厂：headers 缺省是「可信来源」（回环 Host、无跨站标记、无 Origin） */
+	function adReq(method, headers, payload, remote) {
+		return {
+			method,
+			headers: Object.assign({ host: '127.0.0.1:3099' }, headers || {}),
+			socket: { localPort: 3099, remoteAddress: remote || '127.0.0.1' },
+			__petBody: payload
+		};
+	}
+	/* 宿主来源策略（api-request-trust.ts 最小复刻）：Host 是回环 authority、
+	 * 无 cross-site 标记、Origin 若在则须与 Host 同 authority。只看请求头。 */
+	function hostSourceTrusted(headers) {
+		if (!/^(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?$/.test(String(headers.host || ''))) return false;
+		if (headers['sec-fetch-site'] === 'cross-site') return false;
+		if (headers.origin !== undefined) {
+			try { if (new URL(String(headers.origin)).host !== headers.host) return false; } catch (e) { return false; }
+		}
+		return true;
+	}
+	/* 宿主准入（WebServer.authorize + Connection 的 webserver/authorize）：
+	 * 返回 undefined=放行；否则 {status, text}=宿主自己应答的裸文本拒绝。
+	 * 桌宠 WebView2 的请求恒无宿主凭据（required 分支=无 cookie）。 */
+	function hostAdmit(route, headers, hasAdmission) {
+		if (!hasAdmission) return undefined;
+		const policy = typeof route.auth === 'function' ? route.auth({ headers }) : (route.auth || 'required');
+		if (policy === 'deny') return { status: 403, text: 'forbidden' };
+		if (!hostSourceTrusted(headers)) return { status: 403, text: 'forbidden' };
+		if (policy === 'anonymous') return undefined;
+		return { status: 401, text: 'unauthorized' };
+	}
+	/* 宿主分发（WebServer.handle）：准入被拒=宿主以裸文本应答、handler 不被
+	 * 触达；放行=handler(req, res, peer) */
+	function hostDispatch(route, req, res, hasAdmission) {
+		const refusal = hostAdmit(route, req.headers, hasAdmission);
+		if (refusal !== undefined) { res.status = refusal.status; res.body = refusal.text; return; }
+		route.handler(req, res);
+	}
+
+	const PET_PATHS = ['page', 'whale.js', 'style.css', 'feed', 'history', 'config', 'state', 'ctrl'].map((n) => '/api/whale-assistant/pet/' + n);
+	const admissionRoutes = Object.create(null);
+	const adFrames = [];
+	applyPet(
+		{ webServer: { register: (route) => { admissionRoutes[route.path] = route; return () => {}; } } },
+		{
+			pushFrame: (f) => adFrames.push(f),
+			/* 真围栏（镜像 index.js 的 isAllowed）：loopback socket + isTrustedRequest */
+			isAllowed: (req) => /^127\.\d+\.\d+\.\d+$/.test(String(req.socket.remoteAddress || '')) && isTrustedRequest(req),
+			readJsonBody: (req, res, limit, cb) => cb(req.__petBody)
+		}
+	);
+
+	/* boot 期 applyPet 自己广播过一帧 pet/state（端口缺失早退）——先清空，
+	 * 后面只断言 ctrl 动作本身推了什么 */
+	adFrames.length = 0;
+
+	/* ① 8 条桌宠路由全部显式声明 anonymous（没有一条留在缺省策略上） */
+	ok(PET_PATHS.every((p) => admissionRoutes[p] && admissionRoutes[p].kind === 'exact'), 'admission: all 8 pet routes captured as exact routes');
+	ok(Object.keys(admissionRoutes).length === PET_PATHS.length, 'admission: applyPet registers exactly the 8 pet routes (no ninth route left at the default policy)');
+	ok(PET_PATHS.every((p) => admissionRoutes[p].auth === 'anonymous'), 'admission: every pet route declares auth:"anonymous" (the pet WebView2 carries no host credential)');
+	ok(admissionRoutes['/api/whale-assistant/pet/config'].auth === 'anonymous' && admissionRoutes['/api/whale-assistant/pet/ctrl'].auth === 'anonymous', 'admission: the two fence-only routes the page whale shares (config/ctrl) opt out too');
+
+	/* ② 故障复现：修复前的路由对象（无 auth=缺省 required）在带准入的宿主上
+	 *    无凭据导航 → 401 'unauthorized'，与 12-13 现场抓到的响应逐字节一致 */
+	const legacyPage = Object.assign({}, admissionRoutes['/api/whale-assistant/pet/page'], { auth: undefined });
+	const sick = petResA();
+	hostDispatch(legacyPage, adReq('GET'), sick, true);
+	ok(sick.status === 401 && sick.body === 'unauthorized' && sick.body.length === 12 && sick.type === undefined, 'admission regression: a pet route left at the default policy is refused by the host BEFORE our handler (401 + 12-byte "unauthorized" = the 0.3.0 incident)');
+
+	/* ③ 修复后：带准入宿主上无凭据请求越过宿主准入，落到我方 token 闸
+	 *    （403 + text/html 自报页，不是裸 401）——6 条带 token 闸的路由逐条验证 */
+	let gateHits = 0;
+	for (const name of ['page', 'whale.js', 'style.css', 'feed', 'history', 'state']) {
+		const r = petResA();
+		hostDispatch(admissionRoutes['/api/whale-assistant/pet/' + name], adReq('GET'), r, true);
+		if (r.status === 403 && r.type === 'text/html; charset=utf-8' && r.body.indexOf('forbidden') !== -1 && r.body !== 'forbidden') gateHits++;
+	}
+	ok(gateHits === 6, 'admission fix: all 6 token-gated pet routes pass the host and stop at OUR token gate (403 self-reporting page; gateHits=' + gateHits + ')');
+
+	/* ④ 正向：fence-only 的 ctrl 在带准入宿主上无凭据可达并 200（页鲸也走这条） */
+	const ctrlBody = { action: 'dismiss', sessionId: 'session-never-coded' };
+	const ctrlOk = petResA();
+	hostDispatch(admissionRoutes['/api/whale-assistant/pet/ctrl'], adReq('POST', { 'content-type': 'application/json' }, ctrlBody), ctrlOk, true);
+	ok(ctrlOk.status === 200 && ctrlOk.body === '{"ok":true,"delivered":false}' && adFrames.length === 0, 'admission fix: anonymous /pet/ctrl reaches the handler on an admission host and answers 200 (zero frames for an unknown session)');
+	const ctrlBadMethod = petResA();
+	hostDispatch(admissionRoutes['/api/whale-assistant/pet/ctrl'], adReq('GET'), ctrlBadMethod, true);
+	ok(ctrlBadMethod.status === 405, 'admission fix: method gate still runs after admission (GET on /pet/ctrl -> 405)');
+
+	/* ⑤ 匿名≠不设防：宿主来源检查先于一切——非回环 Host / cross-site / 异
+	 *    authority Origin → 403 裸文本，我方 handler 不被触达 */
+	const untrusted = [
+		['rebound Host', { host: 'evil.example:3099' }],
+		['cross-site marker', { 'sec-fetch-site': 'cross-site' }],
+		['foreign Origin', { origin: 'http://127.0.0.1:4000' }],
+		['opaque Origin', { origin: 'null' }]
+	];
+	for (const [label, headers] of untrusted) {
+		const r = petResA();
+		hostDispatch(admissionRoutes['/api/whale-assistant/pet/page'], adReq('GET', headers), r, true);
+		ok(r.status === 403 && r.body === 'forbidden' && r.type === undefined, 'admission fence: anonymous pet route still refuses ' + label + ' at the host source check (403 bare "forbidden")');
+	}
+
+	/* ⑥ 纵深：宿主放行时我方围栏仍在——(a) ≤0.2.2 无准入宿主上同一批不可信
+	 *    请求被我方围栏拦下（体是我方的 JSON，不是宿主裸文本）；(b) 非回环
+	 *    socket 宿主来源策略不管（它只认请求头），只有我方 loopback 闸拦 */
+	for (const [label, headers] of untrusted) {
+		const r = petResA();
+		hostDispatch(admissionRoutes['/api/whale-assistant/pet/ctrl'], adReq('POST', Object.assign({ 'content-type': 'application/json' }, headers), ctrlBody), r, false);
+		ok(r.status === 403 && r.body === '{"ok":false,"error":"forbidden"}', 'admission depth: on a host WITHOUT admission our own fence still refuses ' + label + ' (403 JSON)');
+	}
+	const offLoop = petResA();
+	hostDispatch(admissionRoutes['/api/whale-assistant/pet/ctrl'], adReq('POST', { 'content-type': 'application/json' }, ctrlBody, '10.0.0.5'), offLoop, true);
+	ok(offLoop.status === 403 && offLoop.body === '{"ok":false,"error":"forbidden"}', 'admission depth: a non-loopback socket passes the host source policy (headers only) and is stopped by OUR loopback gate');
+
+	/* ⑦ 向后兼容：≤0.2.2 宿主（register 原样存路由、无准入）忽略 auth 字段，
+	 *    分发结果与带准入宿主一致 */
+	const oldCtrl = petResA();
+	hostDispatch(admissionRoutes['/api/whale-assistant/pet/ctrl'], adReq('POST', { 'content-type': 'application/json' }, ctrlBody), oldCtrl, false);
+	ok(oldCtrl.status === 200 && oldCtrl.body === ctrlOk.body, 'admission compat: a host without admission (<=0.2.2) ignores the auth field — same 200 as the admission host');
+
+	/* ⑧ 源码契约：8 处声明经同一常量；index.js 的 9 条路由里**只有**共用事件流带
+	 *    auth（12-14 起是选择器，见下一块），其余 8 条保持宿主缺省——path 行之后、
+	 *    handler 行之前不得出现 auth 行 */
+	const petSrcAdm = srcA('./whale-assistant/lib/pet.js');
+	const libSrcAdm = srcA('./whale-assistant/lib/index.js');
+	ok(cntA(petSrcAdm, 'auth: PET_ROUTE_AUTH,') === 8 && cntA(petSrcAdm, "const PET_ROUTE_AUTH = 'anonymous';") === 1, 'admission wiring: pet.js declares auth on exactly the 8 pet routes through one constant');
+	ok(!/auth:\s*['"](required|deny)['"]/.test(petSrcAdm), 'admission wiring: pet.js never pins a pet route to required/deny (the pet page could never load)');
+	const libLines = libSrcAdm.split('\n');
+	let libRouteLines = 0;
+	const libAuthed = [];
+	libLines.forEach((line, i) => {
+		const m = line.match(/^\s*path: '(\/api\/whale-assistant\/[^']+)',\s*$/);
+		if (!m) return;
+		libRouteLines++;
+		for (let k = i + 1; k < Math.min(i + 16, libLines.length); k++) {
+			if (/^\s*auth:/.test(libLines[k])) { libAuthed.push(m[1]); break; }
+			if (/^\s*handler:/.test(libLines[k])) break;
+		}
+	});
+	ok(libRouteLines === 9 && libAuthed.length === 1 && libAuthed[0] === '/api/whale-assistant/events/stream', 'admission scope: of the 9 index.js routes ONLY the shared event stream declares an auth policy; the other 8 keep the host default (' + libRouteLines + ' checked)');
+
+	console.log('HOST-ADMISSION BLOCK PASSED (+' + (passed - passedBeforeAdmission) + ' checks)');
+
+	/* ---- 2026-12-14 P0 续：共用事件流的准入选择器（petStreamPolicy）----
+	 * 用户实报：切到隐藏形态后一直冒出来；拖动后正常形态不停从左上角游到
+	 * 右下角。根因两层——
+	 *   ① 首版修复只给 8 条 /pet/* 路由声明了 anonymous，漏了页鲸与桌宠共用
+	 *      /api/whale-assistant/events/stream（index.js 路由，宿主缺省 required）
+	 *      → 桌宠订不上流 → 熔断 → 3s 轮询兜底；
+	 *   ② pet/state 是绝对态帧、不走 seq 闸门；轮询每次重放整环缓冲，新旧
+	 *      形态按序重放（页面侧已改成同批只认最后一条，见 test-whale 87 节）。
+	 * 本块覆盖宿主侧 ①：该路由 auth 用选择器——带本次 spawn 的桌宠令牌 →
+	 * anonymous；其余 → required（页鲸自带宿主凭据；无凭据者拿不到全量帧）。
+	 * 12-13 教训：首版真机验收只验了「桌宠出现/就绪」与路由探针，没验事件流
+	 * 连通——本块把「带令牌的连接必须抵达 handler」钉成回归断言。 ---- */
+	const passedBeforeStream = passed;
+	/* LIVE 与 spawn 期 randomBytes(32).toString('hex') 同形：64 个十六进制字符 */
+	const LIVE = 'a3f9'.repeat(16);
+	const tokenReq = (value) => ({ headers: value === undefined ? {} : { 'x-dsh-pet-token': value } });
+
+	/* ① 纯函数：带有效令牌 → anonymous；其余一律 required、不抛 */
+	ok(petStreamPolicy(tokenReq(LIVE), LIVE) === 'anonymous', 'stream policy: a request carrying the live pet token is admitted without host credentials');
+	ok(petStreamPolicy(tokenReq(undefined), LIVE) === 'required', 'stream policy: no token header -> required (the page whale brings host credentials; probes do not)');
+	ok(petStreamPolicy(tokenReq('b'.repeat(64)), LIVE) === 'required', 'stream policy: a same-length wrong token -> required');
+	ok(petStreamPolicy(tokenReq(LIVE.slice(0, 63)), LIVE) === 'required' && petStreamPolicy(tokenReq(LIVE + '0'), LIVE) === 'required', 'stream policy: a truncated or padded token -> required');
+	ok(petStreamPolicy(tokenReq(''), LIVE) === 'required', 'stream policy: an empty token -> required');
+	ok(petStreamPolicy(tokenReq(LIVE.toUpperCase()), LIVE) === 'required', 'stream policy: token compare is exact (case-sensitive)');
+	ok(petStreamPolicy(tokenReq(LIVE), null) === 'required', 'stream policy: pet not spawned (no live token) -> required whatever header arrives');
+	ok(petStreamPolicy({}, LIVE) === 'required' && petStreamPolicy(null, LIVE) === 'required' && petStreamPolicy(undefined, LIVE) === 'required', 'stream policy: a malformed request -> required, never throws');
+
+	/* ② 桌宠未出生（夹具无 port → 不 spawn → 无令牌）：petCtl 上的选择器恒 required，
+	 *    且没有因为加选择器多出/改名任何桌宠路由 */
+	const streamPetRoutes = Object.create(null);
+	const petApiS = applyPet(
+		{ webServer: { register: (route) => { streamPetRoutes[route.path] = route; return () => {}; } } },
+		{
+			pushFrame: () => {},
+			isAllowed: () => true,
+			readJsonBody: (req, res, limit, cb) => cb(req.__petBody)
+		}
+	);
+	ok(!!petApiS && typeof petApiS.streamAuth === 'function', 'stream policy: applyPet exposes streamAuth on the pet control object');
+	ok(petApiS.streamAuth(tokenReq(LIVE)) === 'required' && petApiS.streamAuth(tokenReq(undefined)) === 'required', 'stream policy: with no pet spawned the selector answers required for every request (no live token exists)');
+	ok(Object.keys(streamPetRoutes).length === 8, 'stream policy: adding the selector neither adds nor renames a pet route');
+
+	/* ③ index.js 接线：假 ctx 驱动 apply() 捕获路由表——事件流的 auth 是函数
+	 *    （逐请求求值，桌宠出生后才见得到令牌）；其余 7 条不带 auth（宿主缺省） */
+	const idxRoutes = Object.create(null);
+	const disposeIdx = apply({
+		on: () => () => {},
+		inject: () => () => {},
+		webServer: { register: (route) => { idxRoutes[route.path] = route; return () => {}; } }
+	});
+	const idxPaths = Object.keys(idxRoutes);
+	const pagePaths = idxPaths.filter((p) => p.indexOf('/api/whale-assistant/pet/') !== 0);
+	const pageRoutes = pagePaths.filter((p) => p !== '/api/whale-assistant/events/stream');
+	const streamRoute = idxRoutes['/api/whale-assistant/events/stream'];
+	ok(idxPaths.length === 16 && pagePaths.length === 8 && !!streamRoute && streamRoute.kind === 'exact', 'stream wiring: one apply() registers the 8 pet routes + 8 page-whale routes, the SSE stream among them (dev-say stays unregistered without DSH_WHALE_DEV)');
+	ok(typeof streamRoute.auth === 'function', 'stream wiring: the SSE route declares a function auth selector');
+	ok(pageRoutes.length === 7 && pageRoutes.every((p) => idxRoutes[p].auth === undefined), 'stream wiring: the other 7 page-whale routes carry NO auth field (host default kept)');
+	ok(PET_PATHS.every((p) => idxRoutes[p] && idxRoutes[p].auth === 'anonymous'), 'stream wiring: the pet routes registered by the same apply() all carry the anonymous policy (both halves behind one apply)');
+	disposeIdx();
+	ok(streamRoute.auth(tokenReq(LIVE)) === 'required' && streamRoute.auth(tokenReq(undefined)) === 'required', 'stream wiring: with no live pet token the captured route itself answers required for ANY token (a well-formed token opens nothing)');
+
+	/* ④ 带准入宿主上的分发（handler 换成计数桩——本块只验「宿主放不放行到
+	 *    我方 handler」，handler 内部另有既有覆盖） */
+	const reached = [];
+	const probe = (route) => Object.assign({}, route, { handler: (req) => { reached.push(req.headers['x-dsh-pet-token'] ? 'token' : 'bare'); } });
+	/* fixed = 桌宠已出生时的等价路由：选择器闭包里的 tokenHex 即 LIVE */
+	const fixedStream = probe(Object.assign({}, streamRoute, { auth: (request) => petStreamPolicy(request, LIVE) }));
+	const sickStream = petResA();
+	hostDispatch(probe({ path: '/api/whale-assistant/events/stream', auth: undefined }), adReq('GET', { 'x-dsh-pet-token': LIVE }), sickStream, true);
+	ok(sickStream.status === 401 && sickStream.body === 'unauthorized' && sickStream.body.length === 12 && reached.length === 0, 'stream regression: the pre-fix stream route (no auth = host default) is refused BEFORE our handler even WITH the pet token (401 + 12 bytes = the pet could never subscribe)');
+	reached.length = 0;
+	const petStreamOk = petResA();
+	hostDispatch(fixedStream, adReq('GET', { 'x-dsh-pet-token': LIVE }), petStreamOk, true);
+	ok(reached.length === 1 && reached[0] === 'token' && petStreamOk.status === 0, 'stream fix: on an admission host the pet page (no host credential, live pet token) now REACHES the stream handler');
+	reached.length = 0;
+	const bareStream = petResA();
+	const wrongStream = petResA();
+	hostDispatch(fixedStream, adReq('GET'), bareStream, true);
+	hostDispatch(fixedStream, adReq('GET', { 'x-dsh-pet-token': 'b'.repeat(64) }), wrongStream, true);
+	ok(bareStream.status === 401 && bareStream.body === 'unauthorized' && wrongStream.status === 401 && wrongStream.body === 'unauthorized' && reached.length === 0, 'stream fix: without the live pet token the stream keeps the host default (401 bare text) — credential-less local processes get nothing');
+	reached.length = 0;
+	const idleStream = petResA();
+	hostDispatch(probe(streamRoute), adReq('GET', { 'x-dsh-pet-token': LIVE }), idleStream, true);
+	ok(idleStream.status === 401 && idleStream.body === 'unauthorized' && reached.length === 0, 'stream fix: while no pet is spawned the real captured route is refused too (a token from a previous spawn opens nothing)');
+	reached.length = 0;
+	const xsiteStream = petResA();
+	hostDispatch(fixedStream, adReq('GET', { 'x-dsh-pet-token': LIVE, 'sec-fetch-site': 'cross-site' }), xsiteStream, true);
+	ok(xsiteStream.status === 403 && xsiteStream.body === 'forbidden' && reached.length === 0, 'stream fence: a cross-site request is refused at the host source check even with a valid pet token (anonymous is not unprotected)');
+	reached.length = 0;
+	const oldHostStream = petResA();
+	hostDispatch(probe(streamRoute), adReq('GET'), oldHostStream, false);
+	ok(reached.length === 1 && reached[0] === 'bare' && oldHostStream.status === 0, 'stream compat: a host WITHOUT admission (<=0.2.2) ignores the auth field — the handler is reached as before');
+
+	/* ⑤ 源码契约（只看代码行：头注里引用了字面量 `auth: 'anonymous'` 作说明） */
+	ok(cntA(petSrcAdm, 'streamAuth: (request) => petStreamPolicy(request, tokenHex),') === 1 && cntA(petSrcAdm, 'export function petStreamPolicy(request, tokenHex)') === 1, 'stream wiring: petCtl.streamAuth delegates to the single exported policy with the live token');
+	ok(cntA(libSrcAdm, "petCtl && typeof petCtl.streamAuth === 'function' ? petCtl.streamAuth(request) : 'required'") === 1, 'stream wiring: the SSE route falls back to required whenever the pet control object is absent');
+	const libCodeAdm = libSrcAdm.split('\n').filter((l) => !/^\s*(\*|\/\*)/.test(l)).join('\n');
+	ok(!/auth:\s*['"]anonymous['"]/.test(libCodeAdm), 'stream wiring: index.js never blanket-anonymises a route (the raw-frame stream stays credential-gated for non-pet callers)');
+
+	console.log('STREAM-ADMISSION BLOCK PASSED (+' + (passed - passedBeforeStream) + ' checks)');
+}
+console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B + phase-C + host-admission + stream-admission blocks included)');

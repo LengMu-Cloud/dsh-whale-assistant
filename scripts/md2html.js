@@ -157,7 +157,7 @@ h2:target,h3:target{background:var(--accent-soft)}
   --pre-bg:#0b1120; --pre-fg:#cbd5e1;
   --note-bg:rgba(217,119,6,.10); --brief-bg:rgba(22,163,74,.10);
 } }
-@media print{#toc,#toc-toggle,#backtop,#progress{display:none}body{display:block}.wrap{max-width:none;padding:0}}
+@media print{#toc,#toc-toggle,#backtop,#progress{display:none}body{display:block}.wrap{max-width:none;padding:0}.tbl-wrap{overflow:visible!important;break-inside:avoid}table{break-inside:avoid}}
 `;
 
 /* ---------- runtime JS ---------- */

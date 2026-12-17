@@ -457,6 +457,16 @@
 			foldN[pf.sessionId] = (foldN[pf.sessionId] || 0) + 1;
 			foldLastSeq[pf.sessionId] = pf.seq;
 		}
+		/* 绝对状态帧一批只认最后一条（12-13 用户实报「隐藏形态每 3 秒冒出来
+		 * 一次／正常形态不停地从左上角游到右下角」）：pet/state 在 seq 闸门之前
+		 * 处理，「重放无害」的前提是重放的是同一个值——但轮询兜底/重连补帧
+		 * 一次拿到整环缓冲，切换前的旧状态与新状态并存，逐条按序应用＝每次
+		 * 轮询把形态来回翻一遍（full→hidden 2ms 内连播两段躲猫猫编排，坐标
+		 * 也被冲成 0,0）。SSE 在线时一批只有一条，不受影响。 */
+		var lastPetStateAt = -1;
+		for (var lpi = 0; lpi < events.length; lpi++) {
+			if (events[lpi] && events[lpi].type === 'pet/state') lastPetStateAt = lpi;
+		}
 		for (var i = 0; i < events.length; i++) {
 			var f = events[i];
 			/* 桌宠仲裁（第一批）：pet/state 在 seq 闸门之前处理——它是绝对态
@@ -466,6 +476,7 @@
 			 * pet/state 帧会到达桌宠页——桌宠页自己就是桌宠，绝不能把
 			 * #dsh-whale（桌宠鲸本体）休眠掉；休眠机器只属于 DSH 页内鲸。 */
 			if (f && f.type === 'pet/state') {
+				if (i !== lastPetStateAt) continue;   /* 同批里更早的 pet/state 已被最后一条取代 */
 				if (!PET_MODE && typeof f.enabled === 'boolean') {
 					/* force（11-05）：权威状态即使值未变也要走 DOM 应用——
 					 * 开机先藏的页鲸靠它唤醒（幂等闸门不许拦权威状态） */

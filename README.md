@@ -117,7 +117,7 @@
 
 | 组件 | 要求 |
 |---|---|
-| DeepSeek Harness | 兼容下限见 `whale-assistant/package.json` 的 `dsh.engines`（`>=0.1.7`）；已在 **0.1.7-rc.2 / 0.2.0-rc.2 / 0.2.1-rc.3 / 0.2.2-rc.5** 上实测。插件只走公开插件接口与 HTTP 路由，官方 UI 改版不影响通知与用量数据（压力数据走 DSH 服务端投影） |
+| DeepSeek Harness | 兼容下限见 `whale-assistant/package.json` 的 `dsh.engines`（`>=0.1.7`）；已在 **0.1.7-rc.2 / 0.2.0-rc.2 / 0.2.1-rc.3 / 0.2.2-rc.5** 上实测，**0.3.0-rc.1** 上完成耦合点核查与桌面小鲸鱼真机验证。插件只走公开插件接口与 HTTP 路由，官方 UI 改版不影响通知与用量数据（压力数据走 DSH 服务端投影）。**升级提示**：DSH 自 0.2.3 起给插件路由加了一道准入闸，旧版插件（0.4.3 及更早）在 0.2.3+ 上**桌面小鲸鱼加载不出**（应用内的不受影响）——请把插件升到 0.4.4 并重启一次 DSH |
 | Git | 路径 A 的 install.ps1 用它克隆仓库（已装可跳过克隆、用 `-Repo` 指向本地副本）；路径 C（插件索引）不需要 |
 | Node.js | 跟随 DSH 自身要求即可（开发机 v24 实测）；仅改源码/构建/跑测试时需要 |
 | 操作系统 | 插件运行于 DSH 之内，可用平台以 DSH 官方支持的平台为准。**页内功能**（面板页 + 页鲸）为纯 JavaScript——构建与全套单元测试在 Linux CI（ubuntu-latest）持续通过；**桌面小鲸鱼**仅限 Windows 官方桌面端——悬浮窗口由 PowerShell + WebView2 拉起，这两样是 Windows 组件；macOS 尚未在该平台测试 |
@@ -359,7 +359,10 @@ localStorage 可留可删）：
   仅本机回环的 HTTP 路由（状态 / 历史存取 / 事件轮询 / SSE 实时推送 / 静态资源 /
   调试取证 / 标题回填，以及桌宠页的 page、whale.js、style.css、feed、history、config、
   state、ctrl 八条）；开发诊断用的 `dev-say` 仅在以 `DSH_WHALE_DEV=1` 启动
-  DSH 时追加（共 17 条）。从 DSH 自身事件总线与投影订阅任务事件、
+  DSH 时追加（共 17 条）。DSH 0.2.3 起宿主给这些路由加了准入闸：应用内小鲸鱼用的路由
+  保持宿主默认的凭据要求；桌宠那八条声明免宿主凭据（桌宠窗口拿不到宿主凭据），改由
+  宿主的来源检查 + 插件自己的本机围栏与每次启动随机生成的桌宠令牌把关；两种形态共用的
+  实时推送（SSE 事件流）按连接判断——带桌宠令牌的连接免宿主凭据，其余连接保持宿主默认。从 DSH 自身事件总线与投影订阅任务事件、
   镜像任务历史——**不拦截、不修改任何任务行为**。
 - **页面半区** `src/`（35 模块构建为 `whale.js`）：在 Web 页面里消费事件流（SSE 实时 +
   轮询兜底）并渲染鲸鱼 UI，DOM 只读采集用量数据；会话跳转经 DSH 官方 sessions 服务
@@ -373,12 +376,12 @@ localStorage 可留可删）：
 ```text
 node build-whale.js      # 重建 whale.js + whale-map.md，并同步发布副本到 whale-assistant/lib/
                          # 构建时强制：顶层声明重复断言 / menu 热点 guard / KNOWN-COUPLING 登记表
-node test-whale.js       # vm 沙箱单元测试，1282 断言
+node test-whale.js       # vm 沙箱单元测试，1290 断言
 node test-chip-gate.js   # 芯片闸门纯函数测试，19 断言
-node test-host-store.js  # 宿主半区账本测试（临时目录驱动），235 检查
+node test-host-store.js  # 宿主半区账本测试（临时目录驱动），281 检查
 node scripts/audit-deps.js        # 静态架构审计（作用域/依赖边/缝清单/时序契约 lint，自检前置）
-node check-dsh-compat.js --static "<DSH安装目录>"   # DSH 升级前：对新版包扫耦合点特征
-node check-dsh-compat.js --live [--cdp]             # DSH 升级后：对运行实例探活（接口/调试口）
+node check-dsh-compat.js --static "<DSH安装目录>"   # DSH 升级前：对新版包扫耦合点特征（0.3.0 起连 app.asar 内的代码一起扫）
+node check-dsh-compat.js --live --port <端口> [--cdp]  # DSH 升级后：对运行实例探活（接口/桌宠路由/调试口；桌面版端口每次启动不同）
 node scripts/run-e2e.js  # CDP 端到端四场景（调试口 9222 不可达时自动跳过；官方桌面需带 --remote-debugging-port=9222 启动）
 ```
 
@@ -396,7 +399,7 @@ node scripts/run-e2e.js  # CDP 端到端四场景（调试口 9222 不可达时�
 | `install.ps1` | 一键安装：克隆（或定位本地仓库）+ 注册 + junction + 体检，支持 `-TargetProfile web\|both`、`-Repo <本地路径>` |
 | `ensure-whale-assistant.ps1` | 插件注册脚本（写 profile 依赖 + 注册行，幂等）；`-Check` 只读体检 / `-Remove` 对称卸载 |
 | `parts/style.css` | 鲸鱼全部样式 |
-| `test-whale.js` / `test-chip-gate.js` / `test-host-store.js` | 单元测试（vm 沙箱 1282 断言 / 闸门纯函数 19 断言 / 宿主半区 235 检查） |
+| `test-whale.js` / `test-chip-gate.js` / `test-host-store.js` | 单元测试（vm 沙箱 1290 断言 / 闸门纯函数 19 断言 / 宿主半区 281 检查） |
 | `FEATURES.md` / `CHANGELOG.md` / `docs/seams.md` | 用户功能手册 / 版本变更记录 / 调试与测试导出缝清单 |
 | `README.en.md` | 英文入口（English summary / comparison / install） |
 | `shell/` + `scripts/fix-shell.ps1` | 旧桌面瘦壳源码与安装脚本（**已退役**，官方桌面端覆盖其全部增量；保留供参考） |

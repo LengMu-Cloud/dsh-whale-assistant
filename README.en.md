@@ -83,7 +83,7 @@ Capability matrix, component layout and migration notes: see the Chinese [README
 
 | Item | Requirement |
 |---|---|
-| DeepSeek Harness | `dsh.engines >= 0.1.7` (in `whale-assistant/package.json`); tested with 0.1.7-rc.2, 0.2.0-rc.2, 0.2.1-rc.3 and 0.2.2-rc.5 |
+| DeepSeek Harness | `dsh.engines >= 0.1.7` (in `whale-assistant/package.json`); tested with 0.1.7-rc.2, 0.2.0-rc.2, 0.2.1-rc.3 and 0.2.2-rc.5; on 0.3.0-rc.1 the coupling check and the desktop-pet verification passed. **Upgrade note:** since DSH 0.2.3 the host admits plugin routes with a host credential, so plugin builds 0.4.3 and older cannot load the **desktop pet** there (the in-app whale is unaffected) — update the plugin to 0.4.4 and restart DSH once |
 | OS | The plugin runs inside DSH — supported platforms are determined by DSH itself. **In-page features** (sidebar panel + in-page whale) are pure JavaScript: the build and the full unit-test suite run continuously on Linux CI (ubuntu-latest). The **desktop pet** is Windows-only — its always-on-top window is launched via PowerShell + WebView2, both Windows components; macOS not yet tested |
 | Git | Used by the route-2 installer to clone the repo (skip with `-Repo <local path>`); not needed for routes 1/3 |
 | Node.js | Only needed to build from source / run tests |
@@ -146,6 +146,12 @@ weekly report, reminders and the mode menu.
 
 - Consumes DSH's public event stream and projections **read-only**; never intercepts or rewrites tasks.
 - Server half adds local loopback HTTP routes only; no external requests, no telemetry, no analytics.
+- Since DSH 0.2.3 the host admits plugin routes with a host credential. The routes the in-app whale uses keep
+  that default. The eight routes the desktop pet uses declare themselves credential-free (the pet window
+  cannot carry the host credential) and are guarded instead by the host's source check plus the plugin's
+  own loopback fence and a pet token generated at random on every launch. The one route both forms share,
+  the real-time push stream, decides per connection: a connection carrying the pet token is admitted without
+  the host credential, every other connection keeps the host default.
 - Data lives in `~/.dsh/whale-assistant.json` (server-side mirror) and browser `localStorage`; nothing is
   synced across machines.
 - The whale body is the DeepSeek whale mark (rights belong to DeepSeek); this project is unofficial and
@@ -155,11 +161,12 @@ weekly report, reminders and the mode menu.
 
 ```text
 node build-whale.js       # rebuild whale.js + whale-map.md from src/ (35 modules) and sync release copies
-node test-whale.js        # vm sandbox unit tests (1282 assertions)
+node test-whale.js        # vm sandbox unit tests (1290 assertions)
 node test-chip-gate.js    # chip gate pure functions (19 assertions)
-node test-host-store.js   # host-side ledger tests (235 checks)
+node test-host-store.js   # host-side ledger tests (281 checks)
 node scripts/audit-deps.js
-node scripts/check-dsh-compat.js --static|--live   # host compatibility precheck (after every DSH rc update)
+node check-dsh-compat.js --static "<DSH install dir>"   # before a DSH upgrade: scan the new package for coupling points (reads inside app.asar on 0.3.0+)
+node check-dsh-compat.js --live --port <port> [--cdp]   # after a DSH upgrade: probe the running instance (routes / pet routes / debug port)
 node scripts/run-e2e.js        # end-to-end drive (see Chinese README for scenarios)
 ```
 

@@ -6,9 +6,12 @@
  *    NO LONGER needs the dist/index.html injection, so DSH upgrades/reinstalls
  *    can never wipe it again (the browser half loads it from here).
  *
- * Routes (loopback-only + the platform-style browser fence — exact routes
- * BYPASS the /api prefix fence dsh-client-connection puts in front of its
- * own routes, so this file carries its own: see isTrustedRequest):
+ * Routes (loopback-only + the platform-style browser fence this file carries
+ * itself: see isTrustedRequest. Since DSH 0.2.3-alpha.1 the host ALSO admits
+ * every registered route — these leave the default `auth: 'required'`; the
+ * pet routes in pet.js opt out with `auth: 'anonymous'`, see PET_ROUTE_AUTH
+ * there; the one shared route, the SSE event stream, opts out only for
+ * connections that carry the live pet token, see petStreamPolicy):
  *   GET  /api/whale-assistant/state    -> the whole stored document
  *   POST /api/whale-assistant/save     -> replace the document (JSON body, 512KiB cap)
  *   GET  /api/whale-assistant/whale.js -> the whale script (dev source dir first)
@@ -70,8 +73,13 @@ function isLoopbackRequest(req) {
 
 /** The platform puts a browser fence (dsh-client-connection admit()) in
  * front of its OWN /api routes — Host check + sec-fetch-site + Origin.
- * Exact routes like ours BYPASS that prefix fence, so the whale carries
- * its own copy of the same semantics:
+ * Exact routes like ours used to sit outside that prefix fence, so the
+ * whale carries its own copy of the same semantics. Since DSH 0.2.3-alpha.1
+ * the host runs the same source check (plus a credential check for routes
+ * left at the default `auth: 'required'`) in front of every registered
+ * route; this copy stays because it is the ONLY fence on hosts <= 0.2.2 and
+ * for every connection the host admits as anonymous (the pet routes, plus
+ * event-stream connections that carry the live pet token):
  * 1. Host must name THIS listener (127.0.0.1|localhost|[::1]:localPort) —
  *    the anti-DNS-rebinding line: a rebound page names the attacker's
  *    domain in the URL, and Host is the one header rebinding cannot forge;
@@ -620,6 +628,16 @@ function apply(ctx) {
 		{
 			kind: 'exact',
 			path: '/api/whale-assistant/events/stream',
+			/* 宿主准入选择器（DSH ≥0.2.3；2026-12-13 P0 续）：这条流页鲸与桌宠
+			 * 共用。带本次 spawn 的桌宠令牌 → 'anonymous'（桌宠的独立 WebView2
+			 * 拿不到宿主凭据；令牌在 handler 里再校验一次，桌宠连接只收枚举
+			 * 载荷）；其余 → 'required'（保持宿主默认：页鲸自带凭据，无凭据的
+			 * 本机进程/外站拿不到全量帧）。桌宠未就位（petCtl 为空/无令牌）恒
+			 * required。≤0.2.2 宿主没有准入闸，本字段被忽略。
+			 * 12-13 教训：首版只给 8 条 /pet/* 路由声明了 anonymous，漏了这条
+			 * ——桌宠订不上流→熔断→3s 轮询兜底→缓冲重放把形态来回翻（用户
+			 * 实报「隐藏形态一直冒出来」）。策略本体见 lib/pet.js petStreamPolicy。 */
+			auth: (request) => (petCtl && typeof petCtl.streamAuth === 'function' ? petCtl.streamAuth(request) : 'required'),
 			handler: (req, res) => {
 				if (req.method !== 'GET') {
 					res.writeHead(405, { 'cache-control': 'no-store' });

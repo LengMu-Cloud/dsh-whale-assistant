@@ -56,6 +56,19 @@
       },
       "versions": [
         {
+          "version": "0.4.5",
+          "publishTimestamp": 1798456878,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/LengMu-Cloud/dsh-whale-assistant",
+            "commit": "af7f296c664907ccd8b4213b3db837a66a85947f",
+            "path": "whale-assistant"
+          },
+          "engines": {
+            "dsh": ">=0.1.7"
+          }
+        },
+        {
           "version": "0.4.4",
           "publishTimestamp": 1797477647,
           "source": {

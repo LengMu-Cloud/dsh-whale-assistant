@@ -52,7 +52,7 @@
 
 	/** Whale patch version (M5.1). Build-time override: build-whale.js reads
 	 * env PATCH_VERSION; the default here is the fallback single source. */
-	var PATCH_VERSION = '0.4.5';
+	var PATCH_VERSION = '0.4.51';
 
 	/** Session id prefix that marks a user conversation ("main task").
 	 * Spawned subagents use bare UUIDs and are treated as silent sub-tasks. */
@@ -1297,7 +1297,7 @@ if (typeof module !== 'undefined' && module.exports) {
 					var row = document.querySelector('[data-chat-call-id="' + String(id).replace(/"/g, '') + '"] [data-state]');
 					if (row) state = row.getAttribute('data-state') || 'gone';
 				} catch (e) {}
-				if (state !== 'running') {
+				if (state !== 'running' && state !== 'preparing') {
 					var t = pendingTools[id];
 					delete pendingTools[id];
 					synthOn(t.sid, 'tool/result', { callId: id });
@@ -1365,9 +1365,10 @@ if (typeof module !== 'undefined' && module.exports) {
 					if (!chipEl) chipEl = node;
 					chips.push(chipEl);
 				}
-				/* '运行中' is the hidden label of a tool row in its running
-				 * state — a cheap pre-filter before the querySelector below */
-				if (runningToolNodes.length < 6 && text.indexOf('运行中') >= 0) runningToolNodes.push(node);
+				/* '运行中' / '正在准备调用' are the hidden labels of a tool row
+				 * in its running / preparing state (DSH 0.4.0 adds preparing) —
+				 * a cheap pre-filter before the querySelector below */
+				if (runningToolNodes.length < 6 && (text.indexOf('运行中') >= 0 || text.indexOf('正在准备调用') >= 0)) runningToolNodes.push(node);
 				if (debugOn() && attNodes.length < 4 && attRe.test(text)) attNodes.push(node);
 			}
 		} else {
@@ -1375,7 +1376,7 @@ if (typeof module !== 'undefined' && module.exports) {
 			 * (switching to a conversation whose turn is live) */
 			for (var b = 0; b < addedElsList.length && b < 12; b++) {
 				var n2 = addedElsList[b];
-				if (n2.querySelector && n2.querySelector('[data-tool][data-state="running"]')) runningToolNodes.push(n2);
+				if (n2.querySelector && n2.querySelector('[data-tool][data-state="running"], [data-tool][data-state="preparing"]')) runningToolNodes.push(n2);
 			}
 			addedChars = 99999; /* forces the bulk-render path */
 		}
@@ -1411,12 +1412,15 @@ if (typeof module !== 'undefined' && module.exports) {
 		 * __dshWhale.attSeen) is skipped too. */
 		var switchRender = (document.title || '') !== gate.lastKnownTitle || now < gate.renderUntil;
 		for (var q = 0; q < runningToolNodes.length; q++) {
-			var trow = runningToolNodes[q].querySelector('[data-tool][data-state="running"]');
-			if (!trow && runningToolNodes[q].matches && runningToolNodes[q].matches('[data-tool][data-state="running"]')) {
+			var trow = runningToolNodes[q].querySelector('[data-tool][data-state="running"], [data-tool][data-state="preparing"]');
+			if (!trow && runningToolNodes[q].matches && runningToolNodes[q].matches('[data-tool][data-state="running"], [data-tool][data-state="preparing"]')) {
 				trow = runningToolNodes[q];
 			}
 			if (!trow) continue;
 			var tool = trow.getAttribute('data-tool') || '';
+			var toolState = trow.getAttribute('data-state') || '';
+			/* ask_user_question only counts once running — preparing is not yet a question */
+			if (tool === 'ask_user_question' && toolState !== 'running') continue;
 			var callRow = trow.closest ? trow.closest('[data-chat-call-id]') : null;
 			var callId = (callRow && callRow.getAttribute('data-chat-call-id')) || (tool + ':' + (trow.textContent || '').slice(0, 60));
 			var sharedAttSeen = null;
@@ -1973,10 +1977,15 @@ function endFiredRecently(sessionId, failMs, anyMs) {
 		}
 		if (type === 'tool/result' && !isActive) {
 			/* the tracking twin of the branch above: a background tool result
-			 * retires its watchdog entry (turn/end is the coarse fallback) */
+			 * retires its watchdog entry (turn/end is the coarse fallback).
+			 * DSH 0.4.0 puts the call id on data.message.toolCallId (or
+			 * data.message.source.callId), not data.callId — accept all. */
 			try {
-				if (window.__dshWhale && window.__dshWhale._clearTool && event.data) {
-					window.__dshWhale._clearTool(event.data.callId);
+				var rd = event.data || {};
+				var rCall = rd.callId || rd.callbackId ||
+					(rd.message && (rd.message.toolCallId || (rd.message.source && rd.message.source.callId)));
+				if (window.__dshWhale && window.__dshWhale._clearTool && rCall) {
+					window.__dshWhale._clearTool(rCall);
 				}
 			} catch (e) {}
 			return;
@@ -2373,6 +2382,14 @@ function endFiredRecently(sessionId, failMs, anyMs) {
 				}
 				continue;
 			}
+			if (f.type === 'session/jobs') {
+				/* DSH 0.4.0 jobs adapter frames: feed the job mirror (slow-job
+				 * immunity + completed subtask count + workload). */
+				if (Array.isArray(f.jobs)) {
+					try { handleMuxPayload({ type: 'session/jobs', sessionId: f.sessionId, jobs: f.jobs }); } catch (e) {}
+				}
+				continue;
+			}
 			if (f.type === 'session/event') {
 				/* tag the fold markers onto the frame's event for the
 				 * forwarder to carry (only for sessions above FOLD_MIN) */
@@ -2394,7 +2411,6 @@ function endFiredRecently(sessionId, failMs, anyMs) {
 					try { console.error('[dsh-whale] event handler failed for seq ' + f.seq, e); } catch (e2) {}
 				}
 			}
-			/* session/jobs frames are intentionally ignored (empty payloads) */
 		}
 	}
 
@@ -4663,9 +4679,10 @@ function endFiredRecently(sessionId, failMs, anyMs) {
 				 * 11-14（用户拍板）：中止/截断/失败同族=「任务没正常跑完」，
 				 * 统一播任务失败音色（免打扰同失败待遇）。 */
 				var stopMsg = '[' + title + ']被中止了 ✋';
-				if (!event.replaySuppress) {
+				/* 免打扰与失败/完成同待遇：气泡+音效一起静默，红标/历史照记 */
+				if (!event.replaySuppress && !dndActive()) {
 					say(stopMsg, DURATION_END, frame.sessionId);
-					if (!dndActive()) playDing('fail');
+					playDing('fail');
 				}
 				pushReport(stopMsg, DURATION_END, frame.sessionId, undefined, atMs);
 				pushHistory({ title: title, sessionId: frame.sessionId, kind: 'killed', at: Date.now(), endTime: atMs, turnTokens: sessionTurnTokens(frame.sessionId) });
@@ -4788,7 +4805,10 @@ function endFiredRecently(sessionId, failMs, anyMs) {
 		}
 		if (event.type === 'tool/result') {
 			touchActivity();
-			var rKey = event.data && (event.data.callId || event.data.callbackId);
+			var rd = event.data || null;
+			/* DSH 0.4.0 nests the call id under message.toolCallId / message.source.callId */
+			var rKey = rd && (rd.callId || rd.callbackId ||
+				(rd.message && (rd.message.toolCallId || (rd.message.source && rd.message.source.callId))));
 			if (rKey) clearTool(rKey);
 			else clearSessionTools(frame.sessionId); /* no key: fall back to all */
 			return; /* the status bubble expires by itself */

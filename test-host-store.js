@@ -271,14 +271,15 @@ const frames = [
 	{ seq: 16, type: 'session/event', sessionId: 'session-other', event: { type: 'turn/end', time: 6, data: { reason: { kind: 'aborted' } } } }
 ];
 const enumed = enumerateFrames(frames, book);
-ok(enumed.length === 5, 'enum: whitelist survives (start/title-projection/end-completed/ask/aborted)');
-ok(JSON.stringify(enumed.map((e) => e.seq)) === '[10,11,12,14,16]', 'enum: frame seq preserved verbatim');
+ok(enumed.length === 6, 'enum: whitelist survives (start/title-projection/end-completed/ask/tool-activity/aborted)');
+ok(JSON.stringify(enumed.map((e) => e.seq)) === '[10,11,12,14,15,16]', 'enum: frame seq preserved verbatim');
 ok(enumed.every((e) => !/session-[^p]/.test(JSON.stringify(e).replace(/session-pet-s/g, ''))), 'enum: no real session id leaks');
-ok(enumed.every((e) => !/机密|tokens":999|callId":"real-call|问题全文|total":12345/.test(JSON.stringify(e))), 'enum: zero prompts/arguments/callIds/text/non-whitelisted usage');
+ok(enumed.every((e) => !/机密|tokens":999|callId":"real-call|问题全文|total":12345|browser_click/.test(JSON.stringify(e))), 'enum: zero prompts/arguments/callIds/text/non-whitelisted usage');
 /* synthetic ids MUST carry the 'session-' main-task prefix: the whale's
  * sub-agent silence gate drops bare ids (smoke-proven 10-31 — a pet-sN id
  * mutes ALL task notifications) */
-ok(enumed[0].sessionId === 'session-pet-s1' && enumed[4].sessionId === 'session-pet-s2', 'enum: stable per-boot codes with the main-task prefix');
+ok(enumed[0].sessionId === 'session-pet-s1' && enumed[5].sessionId === 'session-pet-s2', 'enum: stable per-boot codes with the main-task prefix');
+ok(enumed[4].event.type === 'tool/call' && enumed[4].event.data.name === 'tool' && /^pet-t\d+$/.test(enumed[4].event.data.callId), 'enum: non-ask tool/call passes as synthetic tool activity');
 ok(enumed[2].event.data && enumed[2].event.data.reason && enumed[2].event.data.reason.kind === 'completed' && Object.keys(enumed[2].event.data).length === 1, 'enum: turn/end keeps only reason.kind');
 ok(enumed[0].event.data && Object.keys(enumed[0].event.data).length === 0, 'enum: turn/start payload emptied');
 /* 11-03 title projection passes through on the CURRENT task code — the pet
@@ -370,6 +371,40 @@ ok(resolvePetCode(jbook, 1) === 'session-A' && resolvePetCode(jbook, 2) === 'ses
 	/* 原行为不破：无 sessionId 的非 pet 帧仍被丢弃（18 节的 session/event
 	 * 白名单断言继续覆盖正常路径，这里补「pet 帧不得绕过 sid 闸门」回归） */
 	ok(enumerateFrames([{ seq: 1, type: 'session/projection', key: 'title', value: 'x' }], pbook).length === 0, 'enum: sessionId-less non-pet frames stay dropped');
+}
+
+/* ---- 18e. pet tool activity + sanitized job roster (2026-12-28: desktop
+ *      pet page has no DSH chat DOM; the stuck watchdog needs minimal tool
+ *      call/result frames, and job frames must stay content-free) ---- */
+{
+	const tbook = { codes: new Map(), rev: new Map(), turns: new Map(), next: 0 };
+	const tframes = [
+		{ seq: 50, type: 'session/event', sessionId: 'session-T', event: { type: 'turn/start', time: 1, data: {} } },
+		{ seq: 51, type: 'session/event', sessionId: 'session-T', event: { type: 'tool/call', time: 2, data: { name: 'pwsh', callId: 'call-real-1', arguments: '{"command":"secret"}' } } },
+		{ seq: 52, type: 'session/jobs', sessionId: 'session-T', jobs: [
+			{ id: 'bash-real-1', kind: 'bash', label: 'sleep 30 # secret', status: 'running', startedAt: 100 },
+			{ id: 'pty-send-1', kind: 'pty-send', label: 'x', status: 'running', startedAt: 101 },
+			{ id: 'bad-1', kind: 'bash', label: 'y', status: 'weird', startedAt: 102 }
+		] },
+		{ seq: 53, type: 'session/event', sessionId: 'session-T', event: { type: 'tool/result', time: 3, data: { message: { toolCallId: 'call-real-1' }, text: 'secret output' } } }
+	];
+	const t1 = enumerateFrames(tframes, tbook);
+	const tc = t1.find((e) => e.seq === 51);
+	const tr = t1.find((e) => e.seq === 53);
+	const tj = t1.find((e) => e.seq === 52);
+	ok(tc && tc.event.type === 'tool/call' && tc.event.data.name === 'tool' && /^pet-t\d+$/.test(tc.event.data.callId), 'enum tool: non-ask tool/call survives as synthetic tool activity');
+	ok(tc && tc.sessionId === 'session-pet-s1', 'enum tool: rides the current task code');
+	ok(tc && !/pwsh|call-real-1|secret/.test(JSON.stringify(tc)), 'enum tool: real tool name/callId/arguments stripped');
+	ok(tr && tr.event.type === 'tool/result' && tr.event.data.callId === tc.event.data.callId, 'enum tool: tool/result pairs to the same synthetic callId (nested DSH 0.4.0 shape)');
+	ok(tr && !/call-real-1|secret output/.test(JSON.stringify(tr)), 'enum tool: result content stripped');
+	ok(tj && tj.type === 'session/jobs' && tj.sessionId === 'session-pet-s1' && Array.isArray(tj.jobs), 'enum jobs: roster rides the current task code');
+	const jRun = tj.jobs.find((j) => j.status === 'running');
+	ok(jRun && /^pet-j\d+$/.test(jRun.id) && jRun.startedAt === 100 && !('label' in jRun) && !('kind' in jRun), 'enum jobs: only synthetic id/status/startedAt survive (label/kind stripped)');
+	ok(tj.jobs.length === 1 && !/sleep 30|bash-real-1|secret|pty-send/.test(JSON.stringify(tj)), 'enum jobs: invalid status / pty-send / real ids / labels dropped');
+	const t2 = enumerateFrames(tframes, tbook);
+	const tc2 = t2.find((e) => e.seq === 51);
+	const tr2 = t2.find((e) => e.seq === 53);
+	ok(tc2 && tr2 && tc2.event.data.callId === tc.event.data.callId && tr2.event.data.callId === tc.event.data.callId, 'enum tool: synthetic callId stable across ring-buffer replays');
 }
 
 /* ---- heartbeat gate（审计 D-C1/GAP-11，2026-11-04）：自愈判定的五个门 ---- */
@@ -1003,6 +1038,8 @@ console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B blocks 
 		 * 条件分支——源码顺序断言） */
 		ok(petSrc.indexOf('checkPetToken(req, tokenHex)') < petSrc.indexOf('etagMatches(req.headers'), 'ETag: the pet route keeps the token gate AHEAD of the conditional branch (order preserved)');
 		ok(libSrc.includes('base.petLedger = normalizePetLedger(base.petLedger);') && libSrc.includes('queueStoreWrite, normalizePetLedger } from'), '/state: top-level petLedger dispatched through the normalize gate (key always present)');
+		ok(libSrc.includes("const livePet = petCtl && typeof petCtl.state === 'function' ? petCtl.state() : null;") && libSrc.includes('up: livePet.up'), '/state: live pet up/spawning merged into pet (form page no longer reports 暂离 while the pet is up)');
+		ok(libSrc.includes("jobs.events && typeof jobs.events.subscribe === 'function'") && libSrc.includes("jobs.events.subscribe({ owners: 'all' }") && libSrc.includes('jobs.list(ownerId)'), 'jobs: DSH 0.4.0 events.subscribe + list(owner) adapter wired');
 	}
 
 	/* ---- C8. 双端接线源码契约（宿主识别 + 页侧携带 + 保留集）---- */
@@ -1298,4 +1335,50 @@ console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B blocks 
 
 	console.log('STREAM-ADMISSION BLOCK PASSED (+' + (passed - passedBeforeStream) + ' checks)');
 }
-console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B + phase-C + host-admission + stream-admission blocks included)');
+
+/* ---- 2026-12-28: DSH 0.4.0 jobs adapter + /state live-pet merge (behavioral
+ * through apply() with a fake ctx; no real DSH, no pet spawn) ---- */
+{
+	const passedBeforeJ = passed;
+	const routesJ = Object.create(null);
+	let jobsListener = null;
+	let jobsDisposed = 0;
+	const jobViews = [
+		{ id: 'bash-abc', kind: 'bash', label: 'sleep 30', status: 'running', startedAt: 123, owner: 'session-jlive' },
+		{ id: 'other-job', kind: 'bash', label: 'x', status: 'running', startedAt: 1, owner: 'session-other' }
+	];
+	const mockJobs = {
+		events: { subscribe: (filter, listener) => { jobsListener = listener; return () => { jobsDisposed++; }; } },
+		list: (caller) => jobViews.filter((j) => j.owner === caller)
+	};
+	const disposeJ = apply({
+		on: () => () => {},
+		inject: (names, cb) => {
+			if (names.includes('jobs')) cb({ jobs: mockJobs });
+			return () => {};
+		},
+		webServer: { register: (route) => { routesJ[route.path] = route; return () => {}; } }
+	});
+	ok(typeof jobsListener === 'function', 'jobs: apply() subscribes through DSH 0.4.0 jobs.events.subscribe');
+	jobsListener({ type: 'registered', job: jobViews[0] });
+	const resJ = { status: 0, body: '', headers: {} };
+	resJ.writeHead = function (code, h) { resJ.status = code; resJ.headers = h || {}; return resJ; };
+	resJ.end = function (text) { resJ.body = String(text == null ? '' : text); return resJ; };
+	const reqJ = { method: 'GET', headers: { host: '127.0.0.1:3099' }, socket: { localPort: 3099, remoteAddress: '127.0.0.1' } };
+	routesJ['/api/whale-assistant/events'].handler(reqJ, resJ);
+	const bodyJ = JSON.parse(resJ.body);
+	const jf = bodyJ.events.find((e) => e && e.type === 'session/jobs');
+	ok(jf && jf.sessionId === 'session-jlive' && jf.jobs.length === 1 && jf.jobs[0].id === 'bash-abc' && jf.jobs[0].status === 'running' && jf.jobs[0].label === 'sleep 30', 'jobs: owner roster pushed with mapped JobView fields (other-owner job filtered)');
+	ok(jf.jobs[0].owner === undefined && jf.jobs[0].output === undefined, 'jobs: frame carries minimal fields only');
+	/* /state merges live pet state (up/spawning/enabled/form) over the ledger */
+	const resS = { status: 0, body: '', headers: {} };
+	resS.writeHead = function (code, h) { resS.status = code; resS.headers = h || {}; return resS; };
+	resS.end = function (text) { resS.body = String(text == null ? '' : text); return resS; };
+	routesJ['/api/whale-assistant/state'].handler(reqJ, resS);
+	const bodyS = JSON.parse(resS.body);
+	ok(bodyS.pet && typeof bodyS.pet.up === 'boolean' && typeof bodyS.pet.form === 'string' && typeof bodyS.pet.spawning === 'boolean', '/state: live pet fields (up/form/spawning) merged into the response');
+	disposeJ();
+	ok(jobsDisposed === 1, 'jobs: subscription disposer registered with earlyDisposers');
+	console.log('JOBS+STATE BLOCK PASSED (+' + (passed - passedBeforeJ) + ' checks)');
+}
+console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B + phase-C + host-admission + stream-admission + jobs blocks included)');

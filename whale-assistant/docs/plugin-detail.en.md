@@ -67,6 +67,12 @@ The sidebar page **小鲸鱼助手** has four tabs: **Settings / Whale forms / W
 
 ## 🕘 Recent updates
 
+### 0.4.51
+
+- Fixed the sidebar "Whale form" tab falsely reporting the desktop pet as away; it now shows it as active when running
+- Fixed the "Tool timeout" warning not firing with the desktop whale, and adapted to DSH 0.4.0's preparing tool state and background job API (subtask count and slow-job exemption restored)
+- Aborted tasks no longer pop a bubble while Do Not Disturb is on; tool result cleanup adapted to the DSH 0.4.0 event shape
+
 ### 0.4.5
 
 - Plugin manager metadata: added the plugin icon, Chinese/English title and description, and Chinese/English Overview documents; fixed locale exports so DSH can read the title, description and Overview

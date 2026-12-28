@@ -236,10 +236,15 @@
 		}
 		if (type === 'tool/result' && !isActive) {
 			/* the tracking twin of the branch above: a background tool result
-			 * retires its watchdog entry (turn/end is the coarse fallback) */
+			 * retires its watchdog entry (turn/end is the coarse fallback).
+			 * DSH 0.4.0 puts the call id on data.message.toolCallId (or
+			 * data.message.source.callId), not data.callId — accept all. */
 			try {
-				if (window.__dshWhale && window.__dshWhale._clearTool && event.data) {
-					window.__dshWhale._clearTool(event.data.callId);
+				var rd = event.data || {};
+				var rCall = rd.callId || rd.callbackId ||
+					(rd.message && (rd.message.toolCallId || (rd.message.source && rd.message.source.callId)));
+				if (window.__dshWhale && window.__dshWhale._clearTool && rCall) {
+					window.__dshWhale._clearTool(rCall);
 				}
 			} catch (e) {}
 			return;
@@ -636,6 +641,14 @@
 				}
 				continue;
 			}
+			if (f.type === 'session/jobs') {
+				/* DSH 0.4.0 jobs adapter frames: feed the job mirror (slow-job
+				 * immunity + completed subtask count + workload). */
+				if (Array.isArray(f.jobs)) {
+					try { handleMuxPayload({ type: 'session/jobs', sessionId: f.sessionId, jobs: f.jobs }); } catch (e) {}
+				}
+				continue;
+			}
 			if (f.type === 'session/event') {
 				/* tag the fold markers onto the frame's event for the
 				 * forwarder to carry (only for sessions above FOLD_MIN) */
@@ -657,7 +670,6 @@
 					try { console.error('[dsh-whale] event handler failed for seq ' + f.seq, e); } catch (e2) {}
 				}
 			}
-			/* session/jobs frames are intentionally ignored (empty payloads) */
 		}
 	}
 

@@ -176,7 +176,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/seams.md](docs/seams.
 
 - Chinese README (full docs): [README.md](README.md)
 - Features: [FEATURES.md](FEATURES.md) (Chinese)
-- Changelog: [CHANGELOG.md](CHANGELOG.md) — current version **0.4.5**
+- Changelog: [CHANGELOG.md](CHANGELOG.md) — current version **0.4.51**
 - License: [MIT](LICENSE)
 
 ---

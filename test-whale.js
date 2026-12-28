@@ -433,6 +433,19 @@ async function main() {
 	});
 	assert.strictEqual(env.sandbox.__dshWhale.unreadCount(), 0, 'no unread from sub-tasks');
 
+	/* 3b. session/jobs frames from the host event channel (poll/SSE consume
+	 * path) reach the job mirror — DSH 0.4.0 jobs adapter (2026-12-28) */
+	{
+		const envJ = makeEnv();
+		envJ.ready();
+		const J = envJ.sandbox.__dshWhale;
+		envJ.setFetch(() => Promise.resolve({ ok: false, json: () => Promise.resolve({}) }));
+		J._pollConsume([{ seq: 1, type: 'session/jobs', sessionId: 'session-j1', jobs: [
+			{ id: 'job-real-1', kind: 'bash', label: 'sleep', status: 'running', startedAt: 1 }
+		] }], 'boot-j1');
+		assert.ok(J.known.has('job-real-1') && J.known.get('job-real-1').status === 'running', 'session/jobs frames reach the job mirror through the consume path');
+	}
+
 	/* 4. the main task (conversation turn) DOES notify, with the bell */
 	const muxp = env.sandbox.__dshWhale.handleMuxPayload;
 	env.setFetch(() => Promise.resolve({
@@ -1313,6 +1326,29 @@ async function main() {
 	await sleep(150);
 	const abStarts = envAb.audioStarts().map(Math.round);
 	assert.deepStrictEqual(abStarts.slice(0, 2), [550, 415], `aborted end plays the FAILURE tones (11-14 同族拍板): ${JSON.stringify(abStarts)}`);
+
+	/* 18g. 免打扰下中止分支与失败/完成同待遇：气泡和失败音一起静默，
+	 * 红标/历史照记（DND 契约一致性） */
+	const envDndAb = makeEnv();
+	envDndAb.ready();
+	const DNDAB = envDndAb.sandbox.__dshWhale;
+	envDndAb.setFetch(() => Promise.resolve({ ok: false, json: () => Promise.resolve({}) }));
+	DNDAB._setHoldMs(50);
+	envDndAb.sandbox.localStorage.setItem('dsh.sessions.current', JSON.stringify({ sessionId: 'session-dnd-ab' }));
+	DNDAB.handleMuxPayload({ type: 'session/projection', sessionId: 'session-dnd-ab', key: 'title', value: '免打扰中止', seq: 1 });
+	DNDAB.CONFIG.dndEnabled = true;
+	{
+		const dnow = new Date();
+		const cm = dnow.getHours() * 60 + dnow.getMinutes();
+		const fm = (m) => { const v = ((m % 1440) + 1440) % 1440; return String(Math.floor(v / 60)).padStart(2, '0') + ':' + String(v % 60).padStart(2, '0'); };
+		DNDAB.CONFIG.dndFrom = fm(cm - 1);
+		DNDAB.CONFIG.dndTo = fm(cm + 2);
+	}
+	DNDAB._feedEventFrame({ sessionId: 'session-dnd-ab', seq: 2, time: Date.now(), event: { type: 'turn/end', data: { reason: { kind: 'aborted' } } } });
+	await sleep(140);
+	assert.ok(!envDndAb.bubble().textContent.includes('被中止了'), `DND suppresses the aborted bubble: ${envDndAb.bubble().textContent}`);
+	assert.strictEqual(envDndAb.audioStarts().length, 0, 'DND suppresses the aborted failure tone');
+	assert.ok(DNDAB.historyList().some((h) => h.sessionId === 'session-dnd-ab' && h.kind === 'killed'), 'DND still records the killed history row');
 
 	/* B6 (09-06 真机): a completed end dedup-dropped by the ±8s window (the
 	 * DOM chip announced first) must STILL stop the run timer — the stop
@@ -3087,8 +3123,8 @@ async function main() {
 	/* 09-12 用户拍板: the hint names its session and reads 工具已运行 Ns
 	 * (same attribution pattern as the ⏳ run-timer rows) */
 	assert.ok(st1el.textContent.includes("⚠️ [卡顿检测] 工具已运行 30s"), "stuck text names the session: " + st1el.textContent);
-	/* tool/result clears it */
-	muxpStk({ type: "session/event", sessionId: "session-st1", event: { type: "tool/result", seq: 2, time: 2, data: { callId: "c1" } } });
+	/* tool/result clears it (DSH 0.4.0 nested callId shape: data.message.toolCallId) */
+	muxpStk({ type: "session/event", sessionId: "session-st1", event: { type: "tool/result", seq: 2, time: 2, data: { message: { toolCallId: "c1" } } } });
 	SK.scanStuckTools();
 	assert.ok(!statusStk() || !statusStk().classList.contains("dsh-whale-status-stuck"), "tool/result clears stuck");
 	/* a running job suppresses the flag even past the threshold (slow-job
@@ -3143,8 +3179,9 @@ async function main() {
 	assert.ok(st2text.includes("⚠️ [卡顿A] 工具已运行 30s"), `row A named: ${st2text}`);
 	assert.ok(st2text.includes("⚠️ [这是一个相当相当相…") && st2text.includes("工具已运行 45s"), `row B named + pixel-capped: ${st2text}`);
 	assert.ok(st2text.indexOf("\n") !== -1 && st2text.indexOf("45s") < st2text.indexOf("30s"), "rows stacked one per line, worst first");
-	/* a background tool/result retires only its own session's row */
-	SK2._feedEventFrame({ sessionId: "session-stB", seq: 5, time: Date.now(), event: { type: "tool/result", data: { callId: "bg-b" } } });
+	/* a background tool/result retires only its own session's row
+	 * (DSH 0.4.0 nested callId shape: data.message.toolCallId) */
+	SK2._feedEventFrame({ sessionId: "session-stB", seq: 5, time: Date.now(), event: { type: "tool/result", data: { message: { toolCallId: "bg-b" } } } });
 	SK2.scanStuckTools();
 	assert.ok(st2el().textContent.includes("[卡顿A]") && !st2el().textContent.includes("卡顿B"),
 		"background result clears only that session's row: " + st2el().textContent);
@@ -5367,6 +5404,7 @@ try {
 	 *    （行为断言在主体块 42b / 50；这里是帧级时序不可单测的那部分） */
 	assert.ok(alphaSrcC.includes('if (!any) { clearInterval(sweepTimer); sweepTimer = null; }'), '86: tool sweep self-stops once the pending table empties (P2 空转)');
 	assert.ok(alphaSrcC.includes('ensureToolSweep();'), '86: trackToolCall still re-arms the sweep on the next call');
+	assert.ok(alphaSrcC.includes("state !== 'running' && state !== 'preparing'") && alphaSrcC.includes('data-tool][data-state="preparing"]') && alphaSrcC.includes('正在准备调用'), '86: DSH 0.4.0 preparing tool state tracked like running (watchdog active; ask question still requires running)');
 	assert.ok(fs.readFileSync(path.join(__dirname, 'src', 'input', 'swim.js'), 'utf8').includes('Math.min(1, Math.max(0, (now - s.start) / s.duration))'), '86: swim parameter clamped to [0,1] (P2 无 clamp)');
 	assert.ok(bubbleSrcC.includes('if (stillHover) {') && bubbleSrcC.includes("clearTimeout(uiSay.timer);\n\t\t\tuiSay.timer = null;\n\t\t} else {"), '86: uiSay keeps the countdown paused while hovered (P2 悬停中换文)');
 	/* 11-24 用户新需求「重启小鲸鱼」：菜单行 + /pet/ctrl restart 动作 */

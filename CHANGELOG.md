@@ -1,7 +1,17 @@
 # Changelog — dsh-whale
 
 所有对外可感知的变更按版本记录。当前版本见 `src/utils/constants.js` 的 `PATCH_VERSION`
-（构建时可用 `PATCH_VERSION=0.4.5 node build-whale.js` 覆盖）。
+（构建时可用 `PATCH_VERSION=0.4.51 node build-whale.js` 覆盖）。
+
+## [0.4.51] - 2026-12-28
+
+### 修复：形态状态误报、工具超时失效与 DSH 0.4.0 适配
+
+- **形态页误报「小鲸鱼暂离」**：桌面小鲸鱼实际在岗时，侧边栏「小鲸鱼形态」仍显示「小鲸鱼暂离——页内鲸鱼顶班中，自愈心跳约 1 分钟内拉回」。原因是 `/api/whale-assistant/state` 只返回账本里的持久字段，没有实时 `up`；现在宿主把桌宠实时 `enabled/form/up/spawning` 合并进响应，面板能正确显示「小鲸鱼在岗 ✓」。
+- **桌面形态「工具超时」不触发**：桌宠页没有 DSH 对话 DOM，桌宠枚举流此前只放行 `ask_user_question` 的 `tool/call`，其它工具调用和全部 `tool/result` 被剥离，导致工具卡住看门狗在桌面小鲸鱼形态永远不触发。现在枚举流放行最小化的工具活动帧（固定名 `tool`、合成 callId，不含工具名/参数/结果/真实 callId）与配对的 `tool/result`；`tool/result` 的 callId 同时兼容 DSH 0.4.0 的 `data.message.toolCallId` / `data.message.source.callId` 路径（后台会话清理不再丢键）。页内形态的 DOM 适配也识别 DSH 0.4.0 新增的 `preparing`（正在准备调用）状态。
+- **DSH 0.4.0 后台任务名册适配**：`ctx.jobs` 在 DSH 0.4.0 改为 `jobs.events.subscribe(...)` + `jobs.list(caller)`，旧 `onJobsChanged` 已不存在；宿主此前调用不到且下发空数组，导致「已完成 N 个子任务」恒为 0、长任务豁免失效。现已接入新接口（保留旧版回退），事件通道（轮询/SSE）转发 `session/jobs` 帧，桌宠枚举流只下发合成 job id、状态、开始时间与退出码形状的 detail（不下发命令 label / 真实 id）。
+- **免打扰下的中止通知一致**：免打扰开启时，被中止任务此前仍会弹气泡（仅音效静音）；现与失败/完成分支一致，气泡和失败音一起静默，红标与历史照常记录。
+- **版本号**：本版为 0.4.51（补丁号 51，SemVer 上高于 0.4.5），包含上述修复，无架构调整。
 
 ## [0.4.5] - 2026-12-28
 

@@ -94,7 +94,7 @@
 
 - **健康自检**：每 60 秒检查依赖，异常在鲸鱼旁显示 ⚠️ 明细
 - **只读安全**：只读任务事件流，不拦截、不修改任何任务；数据只存本机，无外部网络请求
-- 当前版本 **0.4.5**（完整说明见 [FEATURES.md](FEATURES.md)，更新记录见 [CHANGELOG.md](CHANGELOG.md)）
+- 当前版本 **0.4.51**（完整说明见 [FEATURES.md](FEATURES.md)，更新记录见 [CHANGELOG.md](CHANGELOG.md)）
 
 > **前提**：这个插件是给已经在用 DeepSeek Harness（DSH）的人用的——DSH 本身要先装好；
 > 还没装 DSH 的话，装上插件不会有任何效果。

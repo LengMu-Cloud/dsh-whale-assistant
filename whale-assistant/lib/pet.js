@@ -328,7 +328,36 @@ export function petExtrasBootScript(extras) {
  * holds a session's LATEST code — rev keeps every code ever issued so an
  * older notification still jumps to the right conversation. */
 function newCodeBook() {
-	return { codes: new Map(), rev: new Map(), turns: new Map(), next: 0 };
+	return { codes: new Map(), rev: new Map(), turns: new Map(), next: 0, toolCalls: new Map(), nextTool: 0, jobIds: new Map(), nextJob: 0 };
+}
+
+/** Synthetic ids for enumerated tool activity / job roster entries: real ids
+ * never leave the host, and the mapping is stable across ring-buffer replays
+ * (the same call/job re-enumerated gets the same id). Capped LRU. */
+function petToolCallIdOf(book, realId) {
+	const m = book.toolCalls || (book.toolCalls = new Map());
+	let id = m.get(realId);
+	if (id === undefined) {
+		const n = (book.nextTool || 0) + 1;
+		book.nextTool = n;
+		id = 'pet-t' + n;
+		m.set(realId, id);
+		if (m.size > 200) m.delete(m.keys().next().value);
+	}
+	return id;
+}
+
+function petJobIdOf(book, realId) {
+	const m = book.jobIds || (book.jobIds = new Map());
+	let id = m.get(realId);
+	if (id === undefined) {
+		const n = (book.nextJob || 0) + 1;
+		book.nextJob = n;
+		id = 'pet-j' + n;
+		m.set(realId, id);
+		if (m.size > 200) m.delete(m.keys().next().value);
+	}
+	return id;
 }
 
 function codeOf(book, sessionId) {
@@ -385,7 +414,12 @@ function resolvePetCode(book, n) {
  * - session/title events: the real title rides along (same boundary as above);
  * - assistant/message: ONLY the three aggregate usage counts survive
  *   (input/output/cacheRead — no turn/step/message ids, no text);
- * - tool/call: only ask_user_question survives, with a SYNTHETIC callId;
+ * - tool/call + tool/result: ask_user_question keeps its synthetic callId;
+ *   other tools pass only as synthetic tool activity (fixed name 'tool',
+ *   synthetic callId, no arguments/results/real ids) so the stuck watchdog
+ *   works on the pet page (which has no DSH chat DOM);
+ * - session/jobs: sanitized roster (synthetic id, status, startedAt, exit-code
+ *   shaped detail only — no labels/real ids);
  * - turn/end: only the reason.kind enum survives;
  * - turn/start: kept (开工 announcement), payload emptied;
  * - everything else (message text, tool arguments, execution detail): dropped.
@@ -456,6 +490,27 @@ export function enumerateFrames(frames, book) {
 			out.push({ seq: frame.seq, type: 'session/projection', sessionId: 'session-pet-s' + cur, key: frame.key, value });
 			continue;
 		}
+		if (frame.type === 'session/jobs') {
+			/* 后台任务名册（DSH 0.4.0 ctx.jobs 事件）：只放行状态枚举、起止时间与
+			 * 退出码形状的 detail——命令 label / 真实 job id / 会话内容不出宿主。
+			 * 走当前任务码；没有码的会话（未开工）不铸新码。 */
+			const code = book.codes.get(sid);
+			if (!code) continue;
+			const jobsIn = Array.isArray(frame.jobs) ? frame.jobs : [];
+			const jobsOut = [];
+			for (const job of jobsIn) {
+				if (!job || typeof job.id !== 'string') continue;
+				if (job.kind === 'pty-send') continue; /* 终端按键泵不是用户任务 */
+				const status = job.status;
+				if (status !== 'running' && status !== 'stopping' && status !== 'completed' && status !== 'killed' && status !== 'failed') continue;
+				const item = { id: petJobIdOf(book, job.id), status };
+				if (typeof job.startedAt === 'number') item.startedAt = job.startedAt;
+				if (typeof job.detail === 'string' && /^exit code:\s*[1-9]\d*$/.test(job.detail)) item.detail = job.detail;
+				jobsOut.push(item);
+			}
+			out.push({ seq: frame.seq, type: 'session/jobs', sessionId: 'session-pet-s' + code, jobs: jobsOut });
+			continue;
+		}
 		if (frame.type !== 'session/event') continue;
 		if (!frame.event || typeof frame.event !== 'object') continue;
 		const ev = frame.event;
@@ -514,8 +569,27 @@ export function enumerateFrames(frames, book) {
 			if (!tool) continue;
 			data = { name: tool };
 		} else if (ev.type === 'tool/call') {
-			if (!(ev.data && ev.data.name === 'ask_user_question')) continue;
-			data = { name: 'ask_user_question', callId: 'pet-q' + codeOf(book, sid) + ':' + frame.seq };
+			const d = ev.data || {};
+			if (d.name === 'ask_user_question') {
+				data = { name: 'ask_user_question', callId: 'pet-q' + codeOf(book, sid) + ':' + frame.seq };
+			} else {
+				/* 工具超时看门狗（2026-12-28 实测：桌宠页没有 DSH 对话 DOM，枚举流
+				 * 若把非提问工具全剥掉，桌面形态的卡住检测永远不触发）。只放行
+				 * 「有调用」这一事实：合成 callId、工具名固定 'tool'，参数/结果/
+				 * 真实 callId/真实工具名全剥。 */
+				if (sid.indexOf('session-') !== 0) continue; /* 子代理工具不跟踪 */
+				const realCall = d.callId || d.callbackId || ('seq:' + frame.seq);
+				data = { name: 'tool', callId: petToolCallIdOf(book, realCall) };
+			}
+		} else if (ev.type === 'tool/result') {
+			/* 与 tool/call 配对的释放帧：只带合成 callId，不带工具名/结果内容 */
+			if (sid.indexOf('session-') !== 0) continue;
+			const rd = ev.data || {};
+			const realCall = rd.callId || rd.callbackId ||
+				(rd.message && (rd.message.toolCallId || (rd.message.source && rd.message.source.callId)));
+			const syn = realCall && book.toolCalls && book.toolCalls.get(realCall);
+			if (!syn) continue; /* 未配对（调用帧已被环形缓冲挤掉）：turn/end 兜底清会话 */
+			data = { callId: syn };
 		} else {
 			continue; /* message text, tool noise, execution detail… */
 		}

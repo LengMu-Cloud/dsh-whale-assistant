@@ -304,10 +304,43 @@ function apply(ctx) {
 	} catch (e) { /* projections unavailable */ }
 	try {
 		const offJobs = ctx.inject(['jobs'], (jobsCtx) => {
-			jobsCtx.jobs?.onJobsChanged?.((owner) => {
-				if (!owner) return;
-				pushFrame({ type: 'session/jobs', sessionId: owner.id !== undefined ? owner.id : String(owner), jobs: [] });
-			});
+			const jobs = jobsCtx.jobs;
+			if (!jobs) return;
+			/* DSH 0.4.0 的 ctx.jobs 接口面：events.subscribe(filter, listener) +
+			 * list(caller) 返回 JobView[]（owner 是 SessionId 字符串）；旧版
+			 * onJobsChanged 已不存在。逐事件按 owner 重取现势名册，下发最小字段
+			 * 给页面/桌宠（桌宠枚举流还会再剥一层）。 */
+			const pushOwnerJobs = (ownerId) => {
+				if (typeof ownerId !== 'string' || !ownerId) return;
+				let views = [];
+				try { views = typeof jobs.list === 'function' ? jobs.list(ownerId) : []; } catch (e) { views = []; }
+				const outJobs = [];
+				if (Array.isArray(views)) {
+					for (const j of views) {
+						if (!j || j.owner !== ownerId || typeof j.id !== 'string') continue;
+						const item = { id: j.id, kind: j.kind, label: j.label, status: j.status, startedAt: j.startedAt };
+						if (typeof j.detail === 'string') item.detail = j.detail;
+						outJobs.push(item);
+					}
+				}
+				pushFrame({ type: 'session/jobs', sessionId: ownerId, jobs: outJobs });
+			};
+			if (jobs.events && typeof jobs.events.subscribe === 'function') {
+				const off = jobs.events.subscribe({ owners: 'all' }, (ev) => {
+					if (!ev || typeof ev !== 'object') return;
+					if (ev.type === 'output') return; /* 输出偏移变化不改变名册 */
+					const owner = (ev.job && ev.job.owner) || ev.owner;
+					pushOwnerJobs(owner);
+				});
+				if (typeof off === 'function') earlyDisposers.push(off);
+			} else if (typeof jobs.onJobsChanged === 'function') {
+				/* 旧版 DSH（<0.4.0）兼容回退 */
+				const off = jobs.onJobsChanged((owner) => {
+					if (!owner) return;
+					pushOwnerJobs(owner.id !== undefined ? owner.id : String(owner));
+				});
+				if (typeof off === 'function') earlyDisposers.push(off);
+			}
 		});
 		if (typeof offJobs === 'function') earlyDisposers.push(offJobs);
 	} catch (e) { /* jobs service unavailable */ }
@@ -344,6 +377,19 @@ function apply(ctx) {
 				 * 宿主；账本缺货/损坏也下发空集——键恒在，消费方无需判缺。 */
 				const base = doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : {};
 				base.petLedger = normalizePetLedger(base.petLedger);
+				/* 形态页读 pet.up 判在岗：ledger 的 pet 只有持久字段（enabled/form/aff/pos…），
+				 * 实时 up/spawning 只在 petCtl 内存里——不合并的话面板永远显示「暂离」。 */
+				try {
+					const livePet = petCtl && typeof petCtl.state === 'function' ? petCtl.state() : null;
+					if (livePet) {
+						base.pet = Object.assign({}, base.pet, {
+							enabled: livePet.enabled,
+							form: livePet.form,
+							up: livePet.up,
+							spawning: livePet.spawning
+						});
+					}
+				} catch (e) { /* live state is best-effort; ledger fields still serve */ }
 				const body = JSON.stringify(base);
 				res.writeHead(200, {
 					'content-type': 'application/json; charset=utf-8',

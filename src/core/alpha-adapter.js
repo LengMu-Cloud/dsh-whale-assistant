@@ -365,7 +365,7 @@
 					var row = document.querySelector('[data-chat-call-id="' + String(id).replace(/"/g, '') + '"] [data-state]');
 					if (row) state = row.getAttribute('data-state') || 'gone';
 				} catch (e) {}
-				if (state !== 'running') {
+				if (state !== 'running' && state !== 'preparing') {
 					var t = pendingTools[id];
 					delete pendingTools[id];
 					synthOn(t.sid, 'tool/result', { callId: id });
@@ -433,9 +433,10 @@
 					if (!chipEl) chipEl = node;
 					chips.push(chipEl);
 				}
-				/* '运行中' is the hidden label of a tool row in its running
-				 * state — a cheap pre-filter before the querySelector below */
-				if (runningToolNodes.length < 6 && text.indexOf('运行中') >= 0) runningToolNodes.push(node);
+				/* '运行中' / '正在准备调用' are the hidden labels of a tool row
+				 * in its running / preparing state (DSH 0.4.0 adds preparing) —
+				 * a cheap pre-filter before the querySelector below */
+				if (runningToolNodes.length < 6 && (text.indexOf('运行中') >= 0 || text.indexOf('正在准备调用') >= 0)) runningToolNodes.push(node);
 				if (debugOn() && attNodes.length < 4 && attRe.test(text)) attNodes.push(node);
 			}
 		} else {
@@ -443,7 +444,7 @@
 			 * (switching to a conversation whose turn is live) */
 			for (var b = 0; b < addedElsList.length && b < 12; b++) {
 				var n2 = addedElsList[b];
-				if (n2.querySelector && n2.querySelector('[data-tool][data-state="running"]')) runningToolNodes.push(n2);
+				if (n2.querySelector && n2.querySelector('[data-tool][data-state="running"], [data-tool][data-state="preparing"]')) runningToolNodes.push(n2);
 			}
 			addedChars = 99999; /* forces the bulk-render path */
 		}
@@ -479,12 +480,15 @@
 		 * __dshWhale.attSeen) is skipped too. */
 		var switchRender = (document.title || '') !== gate.lastKnownTitle || now < gate.renderUntil;
 		for (var q = 0; q < runningToolNodes.length; q++) {
-			var trow = runningToolNodes[q].querySelector('[data-tool][data-state="running"]');
-			if (!trow && runningToolNodes[q].matches && runningToolNodes[q].matches('[data-tool][data-state="running"]')) {
+			var trow = runningToolNodes[q].querySelector('[data-tool][data-state="running"], [data-tool][data-state="preparing"]');
+			if (!trow && runningToolNodes[q].matches && runningToolNodes[q].matches('[data-tool][data-state="running"], [data-tool][data-state="preparing"]')) {
 				trow = runningToolNodes[q];
 			}
 			if (!trow) continue;
 			var tool = trow.getAttribute('data-tool') || '';
+			var toolState = trow.getAttribute('data-state') || '';
+			/* ask_user_question only counts once running — preparing is not yet a question */
+			if (tool === 'ask_user_question' && toolState !== 'running') continue;
 			var callRow = trow.closest ? trow.closest('[data-chat-call-id]') : null;
 			var callId = (callRow && callRow.getAttribute('data-chat-call-id')) || (tool + ':' + (trow.textContent || '').slice(0, 60));
 			var sharedAttSeen = null;

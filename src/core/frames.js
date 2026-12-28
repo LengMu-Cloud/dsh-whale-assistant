@@ -416,9 +416,10 @@
 				 * 11-14（用户拍板）：中止/截断/失败同族=「任务没正常跑完」，
 				 * 统一播任务失败音色（免打扰同失败待遇）。 */
 				var stopMsg = '[' + title + ']被中止了 ✋';
-				if (!event.replaySuppress) {
+				/* 免打扰与失败/完成同待遇：气泡+音效一起静默，红标/历史照记 */
+				if (!event.replaySuppress && !dndActive()) {
 					say(stopMsg, DURATION_END, frame.sessionId);
-					if (!dndActive()) playDing('fail');
+					playDing('fail');
 				}
 				pushReport(stopMsg, DURATION_END, frame.sessionId, undefined, atMs);
 				pushHistory({ title: title, sessionId: frame.sessionId, kind: 'killed', at: Date.now(), endTime: atMs, turnTokens: sessionTurnTokens(frame.sessionId) });
@@ -541,7 +542,10 @@
 		}
 		if (event.type === 'tool/result') {
 			touchActivity();
-			var rKey = event.data && (event.data.callId || event.data.callbackId);
+			var rd = event.data || null;
+			/* DSH 0.4.0 nests the call id under message.toolCallId / message.source.callId */
+			var rKey = rd && (rd.callId || rd.callbackId ||
+				(rd.message && (rd.message.toolCallId || (rd.message.source && rd.message.source.callId))));
 			if (rKey) clearTool(rKey);
 			else clearSessionTools(frame.sessionId); /* no key: fall back to all */
 			return; /* the status bubble expires by itself */

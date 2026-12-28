@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "小鲸鱼助手 (dsh-whale-assistant)",
+    "description": "DeepSeek Harness 的桌面小鲸鱼与任务通知助手：屏幕级桌宠、任务通知与对话跳转、用量报告、历史任务、周报与提醒，只读任务事件流、数据只存本机。",
+    "detail": "docs/plugin-detail.zh.md"
+  }
+}

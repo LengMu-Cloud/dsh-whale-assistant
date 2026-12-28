@@ -23,13 +23,21 @@ function esc(s) {
 }
 /** Inline formatting on already-escaped text. */
 function inline(s) {
-	let out = s;
-	out = out.replace(/`([^`]+)`/g, function (_, c) { return '<code>' + c + '</code>'; });
+	/* inline() owns HTML escaping for every inline context (paragraphs, list
+	 * items, headings, table cells): escape first, then format. Without this,
+	 * raw '<table>' inside a prose code span is parsed as a real element. */
+	let out = esc(String(s));
+	/* Protect code spans before emphasis/link passes: inline code may itself
+	 * contain '*' (--wh-*, open*, src/**) and must stay literal. Placeholders
+	 * are restored after formatting so code inside links/bold still works. */
+	const codes = [];
+	out = out.replace(/`([^`]+)`/g, function (_, c) { codes.push('<code>' + c + '</code>'); return '\u0000' + (codes.length - 1) + '\u0000'; });
 	out = out.replace(/\*\*([^*]+)\*\*/g, function (_, c) { return '<strong>' + c + '</strong>'; });
 	out = out.replace(/\*([^*\n]+)\*/g, function (_, c) { return '<em>' + c + '</em>'; });
 	out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function (_, t, u) {
 		return '<a href="' + u.replace(/"/g, '%22') + '">' + t + '</a>';
 	});
+	out = out.replace(/\u0000(\d+)\u0000/g, function (_, i) { return codes[Number(i)]; });
 	return out;
 }
 /** Plain text for TOC entries (strip inline markers). */
@@ -277,7 +285,7 @@ function renderBlocks(srcLines) {
 				tocEntries.push({ id: id, level: level, text: plain });
 			}
 			const anchor = '<a class="h-anchor" href="#' + id + '" aria-hidden="true">#</a>';
-			out.push('<h' + level + ' id="' + id + '">' + inline(esc(rawText)) + anchor + '</h' + level + '>');
+			out.push('<h' + level + ' id="' + id + '">' + inline(rawText) + anchor + '</h' + level + '>');
 			i++; continue;
 		}
 		if (/^(---+|\*\*\*+)$/.test(line.trim())) {
@@ -302,11 +310,11 @@ function renderBlocks(srcLines) {
 				rows.push(srcLines[i].trim().slice(1, -1).split(/(?<!\\)\|/).map(function (c) { return c.replace(/\\\|/g, '|').trim(); }));
 				i++;
 			}
-			let t = '<table><tr>' + header.map(function (h) { return '<th>' + inline(esc(h)) + '</th>'; }).join('') + '</tr>';
+			let t = '<table><tr>' + header.map(function (h) { return '<th>' + inline(h) + '</th>'; }).join('') + '</tr>';
 			for (const r of rows) {
-				t += '<tr>' + r.map(function (c) { return '<td>' + inline(esc(c)) + '</td>'; }).join('') + '</tr>';
+				t += '<tr>' + r.map(function (c) { return '<td>' + inline(c) + '</td>'; }).join('') + '</tr>';
 			}
-			out.push('<div class="tbl-wrap">' + t + '</div>');
+			out.push('<div class="tbl-wrap">' + t + '</table></div>');
 			continue;
 		}
 		// lists

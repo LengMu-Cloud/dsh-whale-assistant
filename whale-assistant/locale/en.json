@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Whale Assistant (dsh-whale-assistant)",
+    "description": "A desktop whale and task notification assistant for DeepSeek Harness: screen-level desktop pet, task notifications with jump-back, usage reports, task history, weekly reports and reminders. Read-only and local-only.",
+    "detail": "docs/plugin-detail.en.md"
+  }
+}

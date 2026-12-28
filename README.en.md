@@ -83,7 +83,7 @@ Capability matrix, component layout and migration notes: see the Chinese [README
 
 | Item | Requirement |
 |---|---|
-| DeepSeek Harness | `dsh.engines >= 0.1.7` (in `whale-assistant/package.json`); tested with 0.1.7-rc.2, 0.2.0-rc.2, 0.2.1-rc.3 and 0.2.2-rc.5; on 0.3.0-rc.1 the coupling check and the desktop-pet verification passed. **Upgrade note:** since DSH 0.2.3 the host admits plugin routes with a host credential, so plugin builds 0.4.3 and older cannot load the **desktop pet** there (the in-app whale is unaffected) — update the plugin to 0.4.4 and restart DSH once |
+| DeepSeek Harness | `dsh.engines >= 0.1.7` (in `whale-assistant/package.json`); tested with 0.1.7-rc.2, 0.2.0-rc.2, 0.2.1-rc.3 and 0.2.2-rc.5; on 0.3.0-rc.1 the coupling check and the desktop-pet verification passed; on 0.4.0-rc.1 the static compatibility scan (20/20), live probe (5/5) and desktop pet on-duty check passed. **Upgrade note:** since DSH 0.2.3 the host admits plugin routes with a host credential, so plugin builds 0.4.3 and older cannot load the **desktop pet** there (the in-app whale is unaffected) — update the plugin to 0.4.4 and restart DSH once |
 | OS | The plugin runs inside DSH — supported platforms are determined by DSH itself. **In-page features** (sidebar panel + in-page whale) are pure JavaScript: the build and the full unit-test suite run continuously on Linux CI (ubuntu-latest). The **desktop pet** is Windows-only — its always-on-top window is launched via PowerShell + WebView2, both Windows components; macOS not yet tested |
 | Git | Used by the route-2 installer to clone the repo (skip with `-Repo <local path>`); not needed for routes 1/3 |
 | Node.js | Only needed to build from source / run tests |
@@ -176,7 +176,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/seams.md](docs/seams.
 
 - Chinese README (full docs): [README.md](README.md)
 - Features: [FEATURES.md](FEATURES.md) (Chinese)
-- Changelog: [CHANGELOG.md](CHANGELOG.md) — current version **0.4.3**
+- Changelog: [CHANGELOG.md](CHANGELOG.md) — current version **0.4.5**
 - License: [MIT](LICENSE)
 
 ---

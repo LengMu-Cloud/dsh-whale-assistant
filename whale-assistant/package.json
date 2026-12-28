@@ -1,22 +1,24 @@
 {
   "name": "@lengmu-cloud/dsh-whale-assistant",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "type": "module",
-  "description": "dsh-whale-assistant: the companion whale for DeepSeek Harness - screen-level desktop pet, server-side history storage shared by every window, task notifications with usage reports, and hosting for the whale script itself",
+  "description": "Whale Assistant for DeepSeek Harness: a screen-level desktop whale, task notifications with jump-back, usage reports, task history, weekly reports and reminders — read-only and local-only.",
+  "icon": "./icon.svg",
   "files": [
     "lib/",
     "pet/",
     "client.js",
     "cordis.patch.yml",
+    "icon.svg",
     "locale/",
     "docs/",
-    "whale-logo.svg",
     "LICENSE"
   ],
   "exports": {
     ".": "./lib/index.js",
     "./client": "./client.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "dsh": {
     "engines": {

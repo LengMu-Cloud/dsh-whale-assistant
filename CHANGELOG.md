@@ -1,7 +1,17 @@
 # Changelog — dsh-whale
 
 所有对外可感知的变更按版本记录。当前版本见 `src/utils/constants.js` 的 `PATCH_VERSION`
-（构建时可用 `PATCH_VERSION=0.4.4 node build-whale.js` 覆盖）。
+（构建时可用 `PATCH_VERSION=0.4.5 node build-whale.js` 覆盖）。
+
+## [0.4.5] - 2026-12-28
+
+### 补齐 DSH 插件管理页展示信息（标题 / 图标 / 概述 / 版本更新）
+
+- **标题与简介**：新增 `locale/zh.json`、`locale/en.json`（`meta.title` / `meta.description`），并把语言文件按 DSH 约定命名（原 `zh-cn.json` 不被 DSH 识别）；`package.json` 的 `exports` 补上 `./locale/*.json`，DSH 现在能正确读到中文标题「小鲸鱼助手 (dsh-whale-assistant)」、简介与英文对应文案。
+- **图标**：新增 `whale-assistant/icon.svg`（蓝底白鲸圆角图标，自包含 SVG），`package.json` 声明 `"icon": "./icon.svg"` 并加入 `files`。
+- **概述**：重写 `docs/plugin-detail.zh.md` 与 `docs/plugin-detail.en.md`（功能总览、安装与更新、最近更新、相关链接），删除已过时的 `docs/plugin-detail.zh-cn.md`；`locale/*.json` 的 `meta.detail` 指向对应文档，DSH 插件详情页「概述」Tab 按当前语言显示。
+- **版本更新说明**：从 npm 注册表安装（`@lengmu-cloud/dsh-whale-assistant`）后，DSH 插件详情页右侧「版本信息」自动提供「重新检查」、可用版本与发布日期、以及「升级到 x.y.z」一键更新（宿主先停用并移除旧版本、再安装新版本，失败时自动恢复旧版本）。`link:` 本地链接安装不显示版本信息，这是 DSH 宿主的规则。
+- **生效**：本版为元数据与文档更新，不涉及运行逻辑；`whale.js` 仅重建版本号。更新后重启一次 DSH 或重新打开插件管理页即可看到新展示。
 
 ## [0.4.4] - 2026-12-14
 

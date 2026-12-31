@@ -500,6 +500,7 @@ export function enumerateFrames(frames, book) {
 			const jobsOut = [];
 			for (const job of jobsIn) {
 				if (!job || typeof job.id !== 'string') continue;
+				if (job.attached === true) continue; /* 前台工具自等待作业不算独立任务 */
 				if (job.kind === 'pty-send') continue; /* 终端按键泵不是用户任务 */
 				const status = job.status;
 				if (status !== 'running' && status !== 'stopping' && status !== 'completed' && status !== 'killed' && status !== 'failed') continue;

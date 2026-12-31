@@ -1940,7 +1940,14 @@ async function main() {
 	assert.strictEqual(J2.jumpReady(), true, 'empty callback keeps existing bindings');
 	assert.strictEqual(J2.openSessionAt('session-j2b'), true, 'still routable after an empty callback');
 	assert.strictEqual(J._parseStamp('2026-09-13 10:30'), new Date(2026, 8, 13, 10, 30).getTime(), 'ISO-ish stamp parses');
-	assert.strictEqual(J._parseStamp('9月13日 10:30'), new Date(new Date().getFullYear(), 8, 13, 10, 30).getTime(), 'CJK stamp parses');
+	{
+		/* 无年份时间戳的「未来日期回退一年」规则是产品行为；期望值按同一规则算，
+		 * 否则跨年后测试会随当前日期漂移（2027-01-01 实测 9月13日被判未来）。 */
+		const psNow = new Date();
+		const psBase = new Date(psNow.getFullYear(), 8, 13, 10, 30).getTime();
+		const psExp = psBase > Date.now() + 864e5 ? new Date(psNow.getFullYear() - 1, 8, 13, 10, 30).getTime() : psBase;
+		assert.strictEqual(J._parseStamp('9月13日 10:30'), psExp, 'CJK stamp parses (future dates roll back one year)');
+	}
 	assert.strictEqual(J._parseStamp('hello'), null, 'non-stamp text -> null');
 
 	/* 0.4.0 SSE frame routing: pings count toward server liveness (an IDLE

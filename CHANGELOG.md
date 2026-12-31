@@ -1,7 +1,16 @@
 # Changelog — dsh-whale
 
 所有对外可感知的变更按版本记录。当前版本见 `src/utils/constants.js` 的 `PATCH_VERSION`
-（构建时可用 `PATCH_VERSION=0.4.51 node build-whale.js` 覆盖）。
+（构建时可用 `PATCH_VERSION=0.4.52 node build-whale.js` 覆盖）。
+
+## [0.4.52] - 2026-12-29
+
+### 修复：DSH 0.4.0 前台工具作业误豁免「工具超时」提醒
+
+- **现象**：0.4.51 安装到 DSH 0.4.0 后真机复验，5s 阈值跑 10s 的 `Start-Sleep` 仍不出现 `⚠️ [会话名] 工具已运行 Ns`。
+- **原因**：DSH 0.4.0 的 `pwsh` / `bash` 前台工具调用在 `ctx.jobs` 里也会注册一个 `attached: true` 的作业（工具等待它完成，超时才转后台）。0.4.51 的 jobs 适配把这类前台作业也写进任务名册，`sessionHasRunningJob()` 因此把它当成「会话有独立后台任务在跑」，永久豁免了工具超时看门狗。
+- **修复**：宿主 jobs 适配过滤 `attached === true` 的前台工具作业（纯前台事件不再下发空的 `session/jobs` 帧）；桌宠任务名册枚举同样过滤 `attached` 作业作为第二道防线。后台任务（`run_in_background` 或超时转后台后的 detached 作业）仍正常进入名册，子任务计数/慢任务豁免/E2E 行为不变。
+- **真机复验**：0.4.52 本地补丁版在 DSH 0.4.0-rc.1 实测，5s 阈值下 10s `Start-Sleep` 在约 6s 时桌宠状态面板出现 `⚠️ [运行 PowerShell …] 工具已运行 6s`；恢复 60s 设置后配置回写正常。
 
 ## [0.4.51] - 2026-12-28
 

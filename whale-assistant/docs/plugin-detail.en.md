@@ -67,6 +67,10 @@ The sidebar page **小鲸鱼助手** has four tabs: **Settings / Whale forms / W
 
 ## 🕘 Recent updates
 
+### 0.4.52
+
+- Fixed DSH 0.4.0 foreground shell tool (pwsh / bash) `attached` jobs being mistaken for background jobs and suppressing the "Tool timeout" warning; background job roster and subtask counts are unchanged
+
 ### 0.4.51
 
 - Fixed the sidebar "Whale form" tab falsely reporting the desktop pet as away; it now shows it as active when running

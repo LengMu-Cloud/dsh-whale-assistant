@@ -1345,7 +1345,9 @@ console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B blocks 
 	let jobsDisposed = 0;
 	const jobViews = [
 		{ id: 'bash-abc', kind: 'bash', label: 'sleep 30', status: 'running', startedAt: 123, owner: 'session-jlive' },
-		{ id: 'other-job', kind: 'bash', label: 'x', status: 'running', startedAt: 1, owner: 'session-other' }
+		{ id: 'pwsh-attached', kind: 'pwsh', label: 'Start-Sleep 30', status: 'running', startedAt: 5, owner: 'session-jlive', attached: true },
+		{ id: 'other-job', kind: 'bash', label: 'x', status: 'running', startedAt: 1, owner: 'session-other' },
+		{ id: 'attached-only', kind: 'pwsh', label: 'Start-Sleep 10', status: 'running', startedAt: 6, owner: 'session-attached', attached: true }
 	];
 	const mockJobs = {
 		events: { subscribe: (filter, listener) => { jobsListener = listener; return () => { jobsDisposed++; }; } },
@@ -1361,6 +1363,8 @@ console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B blocks 
 	});
 	ok(typeof jobsListener === 'function', 'jobs: apply() subscribes through DSH 0.4.0 jobs.events.subscribe');
 	jobsListener({ type: 'registered', job: jobViews[0] });
+	jobsListener({ type: 'registered', job: jobViews[1] }); /* attached foreground tool job */
+	jobsListener({ type: 'registered', job: jobViews[3] }); /* attached-only session */
 	const resJ = { status: 0, body: '', headers: {} };
 	resJ.writeHead = function (code, h) { resJ.status = code; resJ.headers = h || {}; return resJ; };
 	resJ.end = function (text) { resJ.body = String(text == null ? '' : text); return resJ; };
@@ -1368,8 +1372,9 @@ console.log('ALL HOST-STORE TESTS PASSED (' + passed + ' checks, phase-B blocks 
 	routesJ['/api/whale-assistant/events'].handler(reqJ, resJ);
 	const bodyJ = JSON.parse(resJ.body);
 	const jf = bodyJ.events.find((e) => e && e.type === 'session/jobs');
-	ok(jf && jf.sessionId === 'session-jlive' && jf.jobs.length === 1 && jf.jobs[0].id === 'bash-abc' && jf.jobs[0].status === 'running' && jf.jobs[0].label === 'sleep 30', 'jobs: owner roster pushed with mapped JobView fields (other-owner job filtered)');
+	ok(jf && jf.sessionId === 'session-jlive' && jf.jobs.length === 1 && jf.jobs[0].id === 'bash-abc' && jf.jobs[0].status === 'running' && jf.jobs[0].label === 'sleep 30', 'jobs: owner roster pushed with mapped JobView fields (other-owner + attached foreground jobs filtered)');
 	ok(jf.jobs[0].owner === undefined && jf.jobs[0].output === undefined, 'jobs: frame carries minimal fields only');
+	ok(!bodyJ.events.some((e) => e && e.type === 'session/jobs' && e.sessionId === 'session-attached'), 'jobs: attached-only foreground session pushes no empty roster frame (stuck watchdog stays armed)');
 	/* /state merges live pet state (up/spawning/enabled/form) over the ledger */
 	const resS = { status: 0, body: '', headers: {} };
 	resS.writeHead = function (code, h) { resS.status = code; resS.headers = h || {}; return resS; };

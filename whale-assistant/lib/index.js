@@ -318,17 +318,23 @@ function apply(ctx) {
 				if (Array.isArray(views)) {
 					for (const j of views) {
 						if (!j || j.owner !== ownerId || typeof j.id !== 'string') continue;
+						/* attached=true：前台工具（pwsh/bash）自己正在等待的作业，属于这次
+						 * 工具调用本身，不是独立的后台任务。不进名册——否则工具超时看门狗
+						 * 会被它自己的 running 作业永久豁免（2026-12-29 实测复验发现）。 */
+						if (j.attached === true) continue;
 						const item = { id: j.id, kind: j.kind, label: j.label, status: j.status, startedAt: j.startedAt };
 						if (typeof j.detail === 'string') item.detail = j.detail;
 						outJobs.push(item);
 					}
 				}
+				if (outJobs.length === 0) return; /* 纯前台工具事件不刷空名册帧 */
 				pushFrame({ type: 'session/jobs', sessionId: ownerId, jobs: outJobs });
 			};
 			if (jobs.events && typeof jobs.events.subscribe === 'function') {
 				const off = jobs.events.subscribe({ owners: 'all' }, (ev) => {
 					if (!ev || typeof ev !== 'object') return;
 					if (ev.type === 'output') return; /* 输出偏移变化不改变名册 */
+					if (ev.job && ev.job.attached === true) return; /* 前台工具的 attached 作业 */
 					const owner = (ev.job && ev.job.owner) || ev.owner;
 					pushOwnerJobs(owner);
 				});

@@ -1,6 +1,6 @@
 {
   "name": "@lengmu-cloud/dsh-whale-assistant",
-  "version": "0.4.51",
+  "version": "0.4.52",
   "type": "module",
   "description": "Whale Assistant for DeepSeek Harness: a screen-level desktop whale, task notifications with jump-back, usage reports, task history, weekly reports and reminders — read-only and local-only.",
   "icon": "./icon.svg",
